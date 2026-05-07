@@ -5,3 +5,23 @@ dist
 
 # Ignore the output video from Git but not videos you import into src/.
 out
+
+# ====== Admin Portal ======
+# 排除 SQLite 数据库文件
+*.db
+*.db-journal
+
+# 排除日志文件
+*.log
+logs/
+
+# 排除 Python 缓存
+__pycache__/
+*.pyc
+
+# 排除前端构建产物
+frontend/dist/
+frontend/node_modules/
+
+# 保留 .env.example 但排除实际配置
+.env.local
