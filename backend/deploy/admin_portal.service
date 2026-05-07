@@ -1,0 +1,20 @@
+# Admin Portal Backend - Systemd Service
+# 路径: /etc/systemd/system/admin_portal.service
+
+[Unit]
+Description=飞书行政综合管理门户 Backend
+After=network.target postgresql.service redis.service
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/admin_portal/backend
+Environment="APP_ID=cli_your_app_id" "APP_SECRET=your_app_secret" "DATABASE_URL=postgresql://admin:password@localhost:5432/admin_portal" "FRONTEND_DOMAIN=https://your-domain.com"
+ExecStart=/opt/admin_portal/venv/bin/python -m uvicorn main:app --host 0.0.0.0 --port 8000
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

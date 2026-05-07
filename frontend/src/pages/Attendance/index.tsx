@@ -1,0 +1,93 @@
+import { useState, useEffect } from 'react';
+import { Card, Table, Tag, Button, message, Space, Select } from 'antd';
+import { SyncOutlined, CheckCircleOutlined } from '@ant-design/icons';
+import { attendanceApi, AttendanceRecord } from '../../api';
+
+export default function Attendance() {
+  const [loading, setLoading] = useState(false);
+  const [data, setData] = useState<AttendanceRecord[]>([]);
+  const [selectedMonth, setSelectedMonth] = useState('2026-05');
+  const [selectedRows, setSelectedRows] = useState<AttendanceRecord[]>([]);
+
+  const fetchData = async () => {
+    setLoading(true);
+    try {
+      const res = await attendanceApi.getReport(selectedMonth);
+      setData(Array.isArray(res.data) ? res.data : []);
+    } catch (err) {
+      message.error('获取考勤数据失败');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchData();
+  }, [selectedMonth]);
+
+  const handleConfirm = async () => {
+    if (selectedRows.length === 0) {
+      message.warning('请先选择要确认的记录');
+      return;
+    }
+    try {
+      await attendanceApi.confirm({
+        user_ids: selectedRows.map((r) => r.user_id),
+        work_month: selectedMonth,
+      });
+      message.success('确认成功');
+      fetchData();
+    } catch (err) {
+      message.error('确认失败');
+    }
+  };
+
+  const columns = [
+    { title: '姓名', dataIndex: 'name', key: 'name' },
+    { title: '部门', dataIndex: 'department', key: 'department' },
+    { title: '正常(天)', dataIndex: 'normal_days', key: 'normal_days' },
+    { title: '迟到(天)', dataIndex: 'late_days', key: 'late_days', render: (v: number) => v > 0 ? <Tag color="orange">{v}</Tag> : v },
+    { title: '缺勤(天)', dataIndex: 'absent_days', key: 'absent_days', render: (v: number) => v > 0 ? <Tag color="red">{v}</Tag> : v },
+    { title: '请假(天)', dataIndex: 'leave_days', key: 'leave_days' },
+    { title: '扣款(元)', dataIndex: 'deduction_amount', key: 'deduction_amount', render: (v: number) => v > 0 ? `¥${v.toFixed(2)}` : '-' },
+    { title: '状态', dataIndex: 'confirmed', key: 'confirmed', render: (v: boolean) => v ? <Tag icon={<CheckCircleOutlined />} color="success">已确认</Tag> : <Tag color="warning">待确认</Tag> },
+  ];
+
+  const rowSelection = {
+    selectedRowKeys: selectedRows.map((r) => r.user_id),
+    onChange: (_: React.Key[], rows: AttendanceRecord[]) => setSelectedRows(rows),
+  };
+
+  return (
+    <Card
+      title="考勤管理"
+      extra={
+        <Space>
+          <Select
+            value={selectedMonth}
+            onChange={setSelectedMonth}
+            options={[
+              { value: '2026-05', label: '2026年5月' },
+              { value: '2026-04', label: '2026年4月' },
+              { value: '2026-03', label: '2026年3月' },
+            ]}
+            style={{ width: 120 }}
+          />
+          <Button icon={<SyncOutlined />} onClick={fetchData}>刷新</Button>
+          <Button type="primary" onClick={handleConfirm} disabled={selectedRows.length === 0}>
+            确认选中 ({selectedRows.length})
+          </Button>
+        </Space>
+      }
+    >
+      <Table
+        columns={columns}
+        dataSource={data}
+        rowKey="user_id"
+        loading={loading}
+        rowSelection={rowSelection}
+        pagination={{ pageSize: 15 }}
+      />
+    </Card>
+  );
+}

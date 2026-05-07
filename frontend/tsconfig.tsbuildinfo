@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/main.tsx","./src/api/index.ts","./src/components/layout.tsx","./src/pages/asset/detail.tsx","./src/pages/asset/index.tsx","./src/pages/attendance/index.tsx","./src/pages/contract/index.tsx","./src/pages/dashboard/index.tsx","./src/pages/employee/index.tsx"],"version":"5.9.3"}
