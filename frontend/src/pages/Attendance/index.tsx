@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { Card, Table, Tag, Button, message, Space, Select, Modal } from 'antd';
+import { Card, Table, Tag, Button, message, Space, Select } from 'antd';
 import { SyncOutlined, CheckCircleOutlined, DownloadOutlined } from '@ant-design/icons';
 import { attendanceApi, AttendanceRecord } from '../../api';
 
@@ -27,24 +27,16 @@ export default function Attendance() {
   }, [selectedMonth]);
 
   const handleSync = async () => {
-    Modal.confirm({
-      title: '确认同步',
-      content: `确定要同步 ${selectedMonth} 的考勤数据吗？`,
-      okText: '确定',
-      cancelText: '取消',
-      onOk: async () => {
-        setSyncing(true);
-        try {
-          await attendanceApi.syncAndCalculate(selectedMonth);
-          message.success('同步成功');
-          fetchData();
-        } catch (err) {
-          message.error('同步失败');
-        } finally {
-          setSyncing(false);
-        }
-      }
-    });
+    setSyncing(true);
+    try {
+      await attendanceApi.syncAndCalculate(selectedMonth);
+      message.success('同步成功');
+      fetchData();
+    } catch (err) {
+      message.error('同步失败');
+    } finally {
+      setSyncing(false);
+    }
   };
 
   const handleDownloadExcel = () => {
