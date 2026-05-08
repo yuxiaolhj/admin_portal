@@ -2,6 +2,7 @@ import os
 import time
 import logging
 import requests
+from datetime import datetime
 from typing import Optional, Dict, Any, List
 
 logger = logging.getLogger(__name__)
@@ -81,20 +82,96 @@ class FeishuClient:
         end_date: str,
         user_ids: List[str] = None
     ) -> List[Dict[str, Any]]:
-        """拉取考勤打卡记录"""
-        payload = {
-            "start_date": start_date,
-            "end_date": end_date,
-            "user_ids": user_ids or [],
-            "attributes": ["checkin_time", "checkout_time", "status", "location", "device"]
-        }
+        """
+        获取考勤打卡结果（班次+打卡时间）
+        日期格式: yyyyMMdd (如 20260401)
+        employee_type=employee_id 用员工工号查询
+        """
+        start_dt = datetime.strptime(start_date, '%Y-%m-%d')
+        end_dt = datetime.strptime(end_date, '%Y-%m-%d')
 
-        result = self._request("POST", "/attendance/v1/attendance/query", json=payload)
-        if result and result.get("code") == 0:
-            records = result.get("data", {}).get("attendance_records", [])
+        check_date_from = int(start_dt.strftime('%Y%m%d'))
+        check_date_to = int(end_dt.strftime('%Y%m%d'))
+
+        body = {
+            'check_date_from': check_date_from,
+            'check_date_to': check_date_to
+        }
+        if user_ids:
+            body['user_ids'] = user_ids
+
+        result = self._request(
+            'POST',
+            '/attendance/v1/user_tasks/query?employee_type=employee_id',
+            json=body
+        )
+        if result and result.get('code') == 0:
+            records = result.get('data', {}).get('user_task_results', [])
             logger.info(f"获取考勤记录: {len(records)} 条")
             return records
-        logger.warning(f"获取考勤记录失败")
+        logger.warning("获取考勤记录失败")
+        return []
+
+    def get_leave_approvals(
+        self,
+        start_date: str,
+        end_date: str,
+        user_ids: List[str] = None
+    ) -> List[Dict[str, Any]]:
+        """
+        获取请假审批记录（已通过的）
+        """
+        start_dt = datetime.strptime(start_date, '%Y-%m-%d')
+        end_dt = datetime.strptime(end_date, '%Y-%m-%d')
+
+        check_date_from = int(start_dt.strftime('%Y%m%d'))
+        check_date_to = int(end_dt.strftime('%Y%m%d'))
+
+        body = {
+            'check_date_from': check_date_from,
+            'check_date_to': check_date_to
+        }
+        if user_ids:
+            body['user_ids'] = user_ids
+
+        result = self._request(
+            'POST',
+            '/attendance/v1/user_approvals/query?employee_type=employee_id',
+            json=body
+        )
+        if result and result.get('code') == 0:
+            approvals = result.get('data', {}).get('user_approvals', [])
+            logger.info(f"获取请假审批: {len(approvals)} 条")
+            return approvals
+        return []
+
+    def get_remedy_records(
+        self,
+        start_time: int,
+        end_time: int,
+        user_ids: List[str] = None
+    ) -> List[Dict[str, Any]]:
+        """
+        获取补卡记录（已通过的 status=2）
+        时间参数用时间戳（秒级）
+        """
+        body = {
+            'check_time_from': start_time,
+            'check_time_to': end_time,
+            'status': 2
+        }
+        if user_ids:
+            body['user_ids'] = user_ids
+
+        result = self._request(
+            'POST',
+            '/attendance/v1/user_task_remedys/query?employee_type=employee_id',
+            json=body
+        )
+        if result and result.get('code') == 0:
+            remedies = result.get('data', {}).get('user_remedys', [])
+            logger.info(f"获取补卡记录: {len(remedies)} 条")
+            return remedies
         return []
 
     def get_approval_instance(self, instance_id: str) -> Optional[Dict[str, Any]]:
