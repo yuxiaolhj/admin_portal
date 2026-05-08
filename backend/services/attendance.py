@@ -1,6 +1,6 @@
 import pandas as pd
 import logging
-from datetime import datetime, date
+from datetime import datetime, date, timedelta
 from typing import List, Dict, Any, Optional, Set
 from sqlalchemy.orm import Session
 
@@ -27,21 +27,25 @@ class AttendanceService:
     # 迟到扣款规则（元/分钟）
     LATE_DEDUCTION_PER_MINUTE = 10.0
 
-    # 请假类型分类：True=算请假，False=算正常出勤
+    # 请假类型分类：True=算请假（扣除实际出勤），False=算正常出勤（不扣除）
+    # 注意：调休/年假/等使用余额的假期不扣除实际出勤，因为余额本身已包含时间
     LEAVE_TYPES = {
-        # 算请假
-        "年假": True,
-        "病假": True,
-        "产假": True,
-        "婚假": True,
-        "丧假": True,
-        "调休假": True,
-        "事假": True,
-        # 算正常出勤
+        # 算请假（扣除实际出勤）
+        "病假": True,      # 病假不扣全勤，但扣实际出勤
+        "事假": True,      # 事假扣实际出勤
+        # 算正常出勤（不扣除实际出勤）
+        "年假": False,     # 年假余额，不扣实际出勤
+        "调休假": False,   # 调休余额，不扣实际出勤
+        "产假": False,     # 产假是特殊假期
+        "婚假": False,     # 婚假是特殊假期
+        "丧假": False,     # 丧假是特殊假期
+        # 外出/外勤/出差不算请假，算正常出勤
         "外勤": False,
         "外出": False,
         "出差": False,
         "忘打卡补卡": False,
+        # 飞书API有时返回"default"，需要根据reason推断
+        "default": None,  # 待推断
     }
 
     def _build_leave_map(self, start_date: str, end_date: str, user_ids: List[str] = None) -> Dict[str, Dict[str, Dict]]:
@@ -76,9 +80,29 @@ class AttendanceService:
         # 注意：飞书请假API返回的user_id就是我们的employee_id，不需要转换
         # 直接使用user_ids参数进行查询即可
 
-        approvals = self.feishu.get_leave_approvals(start_date, end_date, user_ids)
+        # 飞书API限制日期范围最多30天，超过则分两次查询
+        start_dt = datetime.strptime(start_date, '%Y-%m-%d')
+        end_dt = datetime.strptime(end_date, '%Y-%m-%d')
+        days_diff = (end_dt - start_dt).days
 
-        logger.info(f"请假审批记录: {len(approvals)} 条")
+        if days_diff > 30:
+            # 分两次查询，每段不超过30天
+            # 计算中间分割点：确保两个区间都 <= 30天
+            # 从start_dt起算30天到达mid_date，下一天开始第二个区间
+            mid_date = start_dt + timedelta(days=30)
+            mid_date_str = mid_date.strftime('%Y-%m-%d')
+            next_day = (mid_date + timedelta(days=1)).strftime('%Y-%m-%d')
+
+            # 第一次：start_date 到 mid_date
+            approvals_part1 = self.feishu.get_leave_approvals(start_date, mid_date_str, user_ids)
+            # 第二次：mid_date+1 到 end_date
+            approvals_part2 = self.feishu.get_leave_approvals(next_day, end_date, user_ids)
+
+            approvals = approvals_part1 + approvals_part2
+            logger.info(f"请假审批记录（分两次查询）: {len(approvals_part1)} + {len(approvals_part2)} = {len(approvals)} 条")
+        else:
+            approvals = self.feishu.get_leave_approvals(start_date, end_date, user_ids)
+            logger.info(f"请假审批记录: {len(approvals)} 条")
 
         for approval in approvals:
             employee_id = approval.get("user_id")
@@ -87,8 +111,9 @@ class AttendanceService:
 
             # 飞书返回的user_id就是我们的employee_id，直接使用
 
-            # 注意：飞书请假API返回的是"outs"字段，不是"leaves"
-            leaves = approval.get("outs", [])
+            # 飞书请假API返回的数据可能在"outs"或"leaves"字段中
+            # "outs"通常是外出/外勤类，"leaves"是一般请假
+            leaves = approval.get("outs", []) or approval.get("leaves", []) or []
             if not leaves:
                 continue
 
@@ -97,6 +122,7 @@ class AttendanceService:
                 start_time_str = leave.get("start_time", "")
                 end_time_str = leave.get("end_time", "")
                 leave_type = leave.get("i18n_names", {}).get("ch", "未知")
+                reason = leave.get("reason", "")  # 用于推断"default"类型
 
                 if not start_time_str or not end_time_str:
                     continue
@@ -128,18 +154,27 @@ class AttendanceService:
                             is_afternoon = True  # 跨天的后续天全天请假
 
                         # 判断是否算请假（还是算正常出勤）
-                        is_real_leave = self.LEAVE_TYPES.get(leave_type, True)  # 默认算请假
+                        # "default"类型需要根据reason推断
+                        leave_type_key = leave_type
+                        if leave_type == "default":
+                            # 根据reason关键字推断类型
+                            reason_lower = reason.lower()
+                            if any(kw in reason_lower for kw in ["外出", "外勤", "出差"]):
+                                leave_type_key = "外出"  # 算正常出勤
+                            else:
+                                leave_type_key = "请假"  # 其他默认算请假
+                        is_real_leave = self.LEAVE_TYPES.get(leave_type_key, True)  # 默认算请假
 
                         # 存入map（使用numeric_user_id作为key）
                         if employee_id not in leave_map:
                             leave_map[employee_id] = {}
                         leave_map[employee_id][date_str] = {
-                            'type': leave_type,
+                            'type': leave_type_key,
                             'is_real_leave': is_real_leave,
                             'is_morning_leave': is_morning,
                             'is_afternoon_leave': is_afternoon
                         }
-                        logger.info(f"  DEBUG: employee_id={employee_id}, date={date_str}, type={leave_type}, morning={is_morning}, afternoon={is_afternoon}, real_leave={is_real_leave}")
+                        logger.info(f"  DEBUG: employee_id={employee_id}, date={date_str}, type={leave_type_key}(原始:{leave_type}), morning={is_morning}, afternoon={is_afternoon}, real_leave={is_real_leave}")
 
                         current = date.fromordinal(current.toordinal() + 1)
 
@@ -356,7 +391,8 @@ class AttendanceService:
         if not employee_ids:
             return {"status": "error", "msg": "没有员工数据，请先同步员工"}
 
-        # 请假记录查询范围扩展：上月15日到下月15日（覆盖跨月审批）
+        # 请假记录查询范围：上月15日到下月15日（覆盖跨月审批）
+        # 注意：飞书API限制最多30天，所以分两次查询
         leave_start_year = year if month > 1 else year - 1
         leave_start_month = month - 1 if month > 1 else 12
         leave_end_year = year if month < 12 else year + 1
@@ -364,7 +400,7 @@ class AttendanceService:
         leave_start_date = f"{leave_start_year}-{leave_start_month:02d}-15"
         leave_end_date = f"{leave_end_year}-{leave_end_month:02d}-15"
 
-        # 优先级1：拉取请假记录（扩展范围覆盖跨月审批）
+        # 优先级1：拉取请假记录（分两次查询以满足30天限制）
         leave_map = self._build_leave_map(leave_start_date, leave_end_date, employee_ids)
 
         # 优先级2：拉取补卡记录
@@ -439,7 +475,11 @@ class AttendanceService:
                 # 判断上午状态
                 morning_status = "normal"
                 if is_morning_leave:
-                    morning_status = "leave"
+                    if is_real_leave:
+                        morning_status = "leave"
+                    else:
+                        # 外勤/外出/出差不算请假，算正常出勤
+                        morning_status = "normal"
                 elif check_in_result in ("Absent", "Missed"):
                     if is_morning_remedied:
                         morning_status = "normal"  # 补卡了算正常
@@ -449,11 +489,24 @@ class AttendanceService:
                     morning_status = "late"
                 elif check_in_result == "Normal":
                     morning_status = "normal"
+                elif check_in_result == "NoNeedCheck":
+                    # 不需要打卡（可能是产假、病假等长假，或数据未同步）
+                    if work_date.weekday() < 5:  # 工作日不需要打卡视为请假
+                        morning_status = "leave"
+                        leave_type = leave_type or "请假"  # 默认为"请假"，不是"产假"
+                elif check_in_result is None or check_in_result == "":
+                    if work_date.weekday() < 5 and not is_morning_remedied:
+                        morning_status = "leave"
+                        leave_type = leave_type or "请假"
 
                 # 判断下午状态
                 afternoon_status = "normal"
                 if is_afternoon_leave:
-                    afternoon_status = "leave"
+                    if is_real_leave:
+                        afternoon_status = "leave"
+                    else:
+                        # 外勤/外出/出差不算请假，算正常出勤
+                        afternoon_status = "normal"
                 elif check_out_result in ("Absent", "Missed"):
                     if is_afternoon_remedied:
                         afternoon_status = "normal"  # 补卡了算正常
@@ -463,6 +516,14 @@ class AttendanceService:
                     afternoon_status = "late"
                 elif check_out_result == "Normal":
                     afternoon_status = "normal"
+                elif check_out_result == "NoNeedCheck":
+                    if work_date.weekday() < 5:
+                        afternoon_status = "leave"
+                        leave_type = leave_type or "请假"
+                elif check_out_result is None or check_out_result == "":
+                    if work_date.weekday() < 5 and not is_afternoon_remedied:
+                        afternoon_status = "leave"
+                        leave_type = leave_type or "请假"
 
                 # 计算迟到分钟数（只有正常上班才算迟到）
                 late_minutes = 0
