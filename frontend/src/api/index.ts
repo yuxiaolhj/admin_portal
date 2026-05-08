@@ -1,7 +1,7 @@
 import axios from 'axios';
 
 const api = axios.create({
-  baseURL: '/api',
+  baseURL: '/',
   timeout: 30000,
 });
 
@@ -18,11 +18,12 @@ api.interceptors.response.use(
 export interface AttendanceRecord {
   user_id: string;
   name: string;
-  department: string;
+  expected_work_days: number;
   normal_days: number;
   late_days: number;
   absent_days: number;
   leave_days: number;
+  leave_types: string;
   late_minutes_total: number;
   deduction_amount: number;
   confirmed: boolean;

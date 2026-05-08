@@ -60,14 +60,25 @@ export default function Attendance() {
     }
   };
 
+  // 格式化天数显示：0.5 → "半天", 1.0 → "1天", 2.5 → "2.5天"
+  const formatDays = (v: number) => {
+    if (v === 0.5) return '半天';
+    if (Number.isInteger(v)) return `${v}天`;
+    return `${v}天`;
+  };
+
   const columns = [
     { title: '姓名', dataIndex: 'name', key: 'name' },
-    { title: '部门', dataIndex: 'department', key: 'department' },
-    { title: '正常(天)', dataIndex: 'normal_days', key: 'normal_days' },
+    { title: '应出勤(天)', dataIndex: 'expected_work_days', key: 'expected_work_days', render: (v: number) => formatDays(v) },
+    { title: '实际出勤(天)', dataIndex: 'normal_days', key: 'normal_days', render: (v: number) => formatDays(v) },
     { title: '迟到(天)', dataIndex: 'late_days', key: 'late_days', render: (v: number) => v > 0 ? <Tag color="orange">{v}</Tag> : v },
     { title: '迟到分钟', dataIndex: 'late_minutes_total', key: 'late_minutes_total', render: (v: number) => v > 0 ? <Tag color="orange">{v}分钟</Tag> : '-' },
-    { title: '请假(天)', dataIndex: 'leave_days', key: 'leave_days' },
-    { title: '缺勤(天)', dataIndex: 'absent_days', key: 'absent_days', render: (v: number) => v > 0 ? <Tag color="red">{v}</Tag> : v },
+    { title: '请假(天)', dataIndex: 'leave_days', key: 'leave_days', render: (v: number, record: AttendanceRecord) => {
+      if (v === 0) return v;
+      const types = record.leave_types || '';
+      return <Tag color="blue">{types || `${v}天`}</Tag>;
+    }},
+    { title: '缺勤(天)', dataIndex: 'absent_days', key: 'absent_days', render: (v: number) => v > 0 ? <Tag color="red">{formatDays(v)}</Tag> : v },
     { title: '扣款(元)', dataIndex: 'deduction_amount', key: 'deduction_amount', render: (v: number) => v > 0 ? <Tag color="red">¥{v.toFixed(2)}</Tag> : '-' },
     { title: '状态', dataIndex: 'confirmed', key: 'confirmed', render: (v: boolean) => v ? <Tag icon={<CheckCircleOutlined />} color="success">已确认</Tag> : <Tag color="warning">待确认</Tag> },
   ];

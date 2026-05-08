@@ -30,9 +30,19 @@ class AttendanceRecord(Base):
     work_date = Column(Date, nullable=False)
     checkin_time = Column(DateTime)
     checkout_time = Column(DateTime)
-    status = Column(String(32))
+    status = Column(String(32))  # 保留字段，方便查看
     late_minutes = Column(Integer, default=0)
     absence_minutes = Column(Integer, default=0)
+    # 请假相关信息
+    leave_type = Column(String(32), default=None)  # 年假/病假/外勤/...
+    is_morning_leave = Column(Boolean, default=False)  # 上午请假
+    is_afternoon_leave = Column(Boolean, default=False)  # 下午请假
+    # 半天状态
+    morning_status = Column(String(32), default="normal")  # normal/late/absent/leave
+    afternoon_status = Column(String(32), default="normal")  # normal/late/absent/leave
+    # 补卡信息
+    is_remedied_morning = Column(Boolean, default=False)  # 上班卡补卡
+    is_remedied_afternoon = Column(Boolean, default=False)  # 下班卡补卡
     remarks = Column(Text)
     work_month = Column(String(7), index=True)
     created_at = Column(DateTime, default=datetime.utcnow)
@@ -45,10 +55,12 @@ class AttendanceSummary(Base):
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(String(64), index=True, nullable=False)
     work_month = Column(String(7), nullable=False)
-    normal_days = Column(Integer, default=0)
+    expected_work_days = Column(Numeric(5, 1), default=0)  # 应出勤工作日数
+    normal_days = Column(Numeric(5, 1), default=0)  # 支持半天(0.5)
     late_days = Column(Integer, default=0)
     absent_days = Column(Integer, default=0)
-    leave_days = Column(Integer, default=0)
+    leave_days = Column(Numeric(5, 1), default=0)  # 支持半天(0.5)
+    leave_types = Column(String(256), default="")  # 请假类型汇总，如"产假:15天,病假:2天"
     late_minutes_total = Column(Integer, default=0)
     deduction_amount = Column(Numeric(10, 2), default=0)
     confirmed = Column(Integer, default=0)

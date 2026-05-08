@@ -67,11 +67,24 @@ class FeishuClient:
             return None
 
     def get_employees(self) -> List[Dict[str, Any]]:
-        """获取用户列表"""
+        """
+        获取用户列表，同时获取 open_id 和 user_id（数字ID）
+        user_id_type=open_id 表示返回 open_id
+        需要另外获取 user_id 用于考勤API
+        """
         result = self._request("GET", "/contact/v3/users?user_id_type=open_id&page_size=50")
         if result and result.get("code") == 0:
             users = result.get("data", {}).get("items", [])
             logger.info(f"获取员工列表: {len(users)} 人")
+            # 同时请求获取 user_id（数字ID）
+            if users:
+                user_id_result = self._request("GET", "/contact/v3/users?user_id_type=user_id&page_size=50")
+                if user_id_result and user_id_result.get("code") == 0:
+                    user_id_items = user_id_result.get("data", {}).get("items", [])
+                    # 建立 open_id -> user_id 映射
+                    open_id_to_user_id = {u.get("open_id"): u.get("user_id") for u in user_id_items}
+                    for user in users:
+                        user["user_id_numeric"] = open_id_to_user_id.get(user.get("open_id"))
             return users
         logger.warning("获取员工列表失败")
         return []
