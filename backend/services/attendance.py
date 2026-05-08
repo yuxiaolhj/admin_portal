@@ -357,8 +357,16 @@ class AttendanceService:
         if not employee_ids:
             return {"status": "error", "msg": "没有员工数据，请先同步员工"}
 
-        # 优先级1：拉取请假记录
-        leave_map = self._build_leave_map(start_date, end_date, employee_ids)
+        # 请假记录查询范围扩展：上月15日到下月15日（覆盖跨月审批）
+        leave_start_year = year if month > 1 else year - 1
+        leave_start_month = month - 1 if month > 1 else 12
+        leave_end_year = year if month < 12 else year + 1
+        leave_end_month = month + 1 if month < 12 else 1
+        leave_start_date = f"{leave_start_year}-{leave_start_month:02d}-15"
+        leave_end_date = f"{leave_end_year}-{leave_end_month:02d}-15"
+
+        # 优先级1：拉取请假记录（扩展范围覆盖跨月审批）
+        leave_map = self._build_leave_map(leave_start_date, leave_end_date, employee_ids)
 
         # 优先级2：拉取补卡记录
         remedy_map = self._build_remedy_map(start_date, end_date, employee_ids)
