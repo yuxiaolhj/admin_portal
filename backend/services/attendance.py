@@ -73,25 +73,19 @@ class AttendanceService:
         """
         leave_map: Dict[str, Dict[str, Dict]] = {}  # {employee_id: {date_str: {...}}}
 
-        # 构建 feishu_user_id -> employee_id 的映射
-        db = SessionLocal()
-        try:
-            employees = db.query(Employee).filter(Employee.employee_id.isnot(None)).all()
-            feishu_to_employee = {e.feishu_user_id: e.employee_id for e in employees}
-        finally:
-            db.close()
+        # 注意：飞书请假API返回的user_id就是我们的employee_id，不需要转换
+        # 直接使用user_ids参数进行查询即可
 
         approvals = self.feishu.get_leave_approvals(start_date, end_date, user_ids)
 
         logger.info(f"请假审批记录: {len(approvals)} 条")
 
         for approval in approvals:
-            feishu_user_id = approval.get("user_id")
-            if not feishu_user_id:
+            employee_id = approval.get("user_id")
+            if not employee_id:
                 continue
 
-            # 将飞书feishu_user_id转换为我们的employee_id
-            employee_id = feishu_to_employee.get(feishu_user_id, feishu_user_id)
+            # 飞书返回的user_id就是我们的employee_id，直接使用
 
             leaves = approval.get("leaves", [])
             if not leaves:
