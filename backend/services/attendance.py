@@ -73,14 +73,26 @@ class AttendanceService:
         """
         leave_map: Dict[str, Dict[str, Dict]] = {}  # {employee_id: {date_str: {...}}}
 
+        # 构建 feishu_user_id -> employee_id 的映射
+        db = SessionLocal()
+        try:
+            employees = db.query(Employee).filter(Employee.employee_id.isnot(None)).all()
+            feishu_to_employee = {e.feishu_user_id: e.employee_id for e in employees}
+            employee_to_feishu = {e.employee_id: e.feishu_user_id for e in employees}
+        finally:
+            db.close()
+
         approvals = self.feishu.get_leave_approvals(start_date, end_date, user_ids)
 
         logger.info(f"请假审批记录: {len(approvals)} 条")
 
         for approval in approvals:
-            employee_id = approval.get("user_id")
-            if not employee_id:
+            feishu_user_id = approval.get("user_id")
+            if not feishu_user_id:
                 continue
+
+            # 将飞书user_id转换为我们的employee_id
+            employee_id = feishu_to_employee.get(feishu_user_id, feishu_user_id)
 
             leaves = approval.get("leaves", [])
             if not leaves:
@@ -176,6 +188,14 @@ class AttendanceService:
         """
         remedy_map: Dict[str, Dict[str, Dict]] = {}  # {employee_id: {date_str: {...}}}
 
+        # 构建 feishu_user_id -> employee_id 的映射
+        db = SessionLocal()
+        try:
+            employees = db.query(Employee).filter(Employee.employee_id.isnot(None)).all()
+            feishu_to_employee = {e.feishu_user_id: e.employee_id for e in employees}
+        finally:
+            db.close()
+
         # 转换日期为时间戳（秒级）
         start_dt = datetime.strptime(start_date, '%Y-%m-%d')
         end_dt = datetime.strptime(end_date, '%Y-%m-%d')
@@ -187,9 +207,12 @@ class AttendanceService:
         logger.info(f"补卡审批记录: {len(remedies)} 条")
 
         for remedy in remedies:
-            employee_id = remedy.get("user_id")
-            if not employee_id:
+            feishu_user_id = remedy.get("user_id")
+            if not feishu_user_id:
                 continue
+
+            # 将飞书user_id转换为我们的employee_id
+            employee_id = feishu_to_employee.get(feishu_user_id, feishu_user_id)
 
             remedy_date_str = str(remedy.get("remedy_date", ""))
             work_type = remedy.get("work_type")  # 1=上班卡, 2=下班卡
@@ -345,6 +368,9 @@ class AttendanceService:
         if not records:
             return {"status": "error", "msg": "未获取到考勤数据"}
 
+        # 构建 feishu_user_id -> employee_id 的映射（供后续使用）
+        feishu_to_employee = {e.feishu_user_id: e.employee_id for e in employees}
+
         db = SessionLocal()
         saved = 0
 
@@ -355,8 +381,11 @@ class AttendanceService:
                     continue
 
                 work_date = datetime.strptime(str(day_int), '%Y%m%d').date()
-                user_id = record.get("user_id")
+                feishu_user_id = record.get("user_id")
                 date_str = str(day_int)
+
+                # 将飞书user_id转换为我们的employee_id
+                user_id = feishu_to_employee.get(feishu_user_id, feishu_user_id)
 
                 # 获取请假和补卡信息
                 leave_info = leave_map.get(user_id, {}).get(date_str, {})
