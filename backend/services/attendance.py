@@ -611,16 +611,18 @@ class AttendanceService:
 
                 # 计算考勤工资（全勤奖200元）
                 # 全勤奖考核标准：全月无请假（病假、丧假除外）且无迟到、旷工
-                # 病假和丧假不计入请假判断
                 EXEMPT_LEAVE_TYPES = {"病假", "丧假"}  # 这两类请假不扣全勤奖
                 has_other_leave = any(leave_type not in EXEMPT_LEAVE_TYPES for leave_type in stats["leave_types_summary"].keys())
                 has_deduction = stats["has_late"]  # 有迟到
 
-                if has_other_leave:
-                    # 有其他请假（年假、调休、产假等）：0
+                if has_other_leave and not has_deduction:
+                    # 有其他请假（年假、调休、产假等）但无迟到：无全勤奖
                     attendance_wage = 0.0
-                elif has_deduction:
-                    # 无其他请假但有迟到：扣款（全勤奖被扣除）
+                elif has_other_leave and has_deduction:
+                    # 有其他请假又有迟到：扣款（请假已无全勤奖，但迟到仍需扣款）
+                    attendance_wage = -stats["late_deduction_total"]
+                elif has_deduction and not has_other_leave:
+                    # 无请假但有迟到：扣款（全勤奖被扣除）
                     attendance_wage = -stats["late_deduction_total"]
                 else:
                     # 无请假无迟到：+200元全勤奖
