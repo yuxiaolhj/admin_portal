@@ -65,16 +65,30 @@ class AttendanceService:
         :param work_month: 格式 '2026-05'
         """
         start_date = f"{work_month}-01"
-        # 计算月末日期
+        # 计算月末日期 (使用schedule库或直接计算)
         year, month = map(int, work_month.split("-"))
         if month == 12:
             end_year, end_month = year + 1, 1
         else:
             end_year, end_month = year, month + 1
-        end_date = f"{end_year}-{end_month:02d}-01"
+        # 计算该月最后一天
+        import calendar
+        last_day = calendar.monthrange(year, month)[1]
+        end_date = f"{year}-{month:02d}-{last_day:02d}"
+
+        # 获取所有员工的employee_id
+        db = SessionLocal()
+        try:
+            employees = db.query(Employee).filter(Employee.employee_id.isnot(None)).all()
+            employee_ids = [e.employee_id for e in employees]
+        finally:
+            db.close()
+
+        if not employee_ids:
+            return {"status": "error", "msg": "没有员工数据，请先同步员工"}
 
         # 从飞书拉取原始数据
-        records = self.feishu.get_attendance_records(start_date, end_date)
+        records = self.feishu.get_attendance_records(start_date, end_date, user_ids=employee_ids)
         if not records:
             return {"status": "error", "msg": "未获取到考勤数据"}
 
@@ -83,40 +97,50 @@ class AttendanceService:
 
         try:
             for record in records:
-                # 解析打卡时间
-                checkin_str = record.get("checkin_time")
-                checkout_str = record.get("checkout_time")
+                # 飞书返回的字段：day (int 20260301), user_id, employee_name, records (数组)
+                day_int = record.get("day")
+                if not day_int:
+                    continue
 
+                # 转换日期格式：20260301 -> date object
+                work_date = datetime.strptime(str(day_int), '%Y%m%d').date()
+
+                # 从records数组提取打卡时间
                 checkin_time = None
                 checkout_time = None
-                if checkin_str:
-                    try:
-                        checkin_time = datetime.fromisoformat(checkin_str.replace("Z", "+00:00"))
-                    except:
-                        pass
-                if checkout_str:
-                    try:
-                        checkout_time = datetime.fromisoformat(checkout_str.replace("Z", "+00:00"))
-                    except:
-                        pass
+                punch_records = record.get("records", [])
+                if punch_records:
+                    rec = punch_records[0]
+                    # check_in_shift_time 是时间戳字符串
+                    checkin_ts = rec.get("check_in_shift_time")
+                    checkout_ts = rec.get("check_out_shift_time")
+                    if checkin_ts:
+                        try:
+                            checkin_time = datetime.fromtimestamp(int(checkin_ts))
+                        except:
+                            pass
+                    if checkout_ts:
+                        try:
+                            checkout_time = datetime.fromtimestamp(int(checkout_ts))
+                        except:
+                            pass
 
                 # 写入数据库
                 existing = db.query(AttendanceRecord).filter(
                     AttendanceRecord.user_id == record.get("user_id"),
-                    AttendanceRecord.work_date == date.fromisoformat(record.get("date"))
+                    AttendanceRecord.work_date == work_date
                 ).first()
 
                 if existing:
                     existing.checkin_time = checkin_time
                     existing.checkout_time = checkout_time
-                    existing.status = record.get("status", existing.status)
                 else:
                     new_record = AttendanceRecord(
                         user_id=record.get("user_id"),
-                        work_date=date.fromisoformat(record.get("date")),
+                        work_date=work_date,
                         checkin_time=checkin_time,
                         checkout_time=checkout_time,
-                        status=record.get("status", "normal"),
+                        status="normal",
                         work_month=work_month
                     )
                     db.add(new_record)
@@ -204,7 +228,7 @@ class AttendanceService:
             results = db.query(
                 AttendanceSummary, Employee
             ).join(
-                Employee, AttendanceSummary.user_id == Employee.feishu_user_id
+                Employee, AttendanceSummary.user_id == Employee.employee_id
             ).filter(
                 AttendanceSummary.work_month == work_month
             ).all()
