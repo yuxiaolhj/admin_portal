@@ -71,14 +71,13 @@ class AttendanceService:
           'user_id': 'd8cd6b18'
         }
         """
-        leave_map: Dict[str, Dict[str, Dict]] = {}  # {employee_id: {date_str: {...}}}
+        leave_map: Dict[str, Dict[str, Dict]] = {}  # {numeric_user_id: {date_str: {...}}}
 
-        # 构建 feishu_user_id -> employee_id 的映射
+        # 构建 numeric_user_id -> employee_id 的映射
         db = SessionLocal()
         try:
-            employees = db.query(Employee).filter(Employee.employee_id.isnot(None)).all()
-            feishu_to_employee = {e.feishu_user_id: e.employee_id for e in employees}
-            employee_to_feishu = {e.employee_id: e.feishu_user_id for e in employees}
+            employees = db.query(Employee).filter(Employee.numeric_user_id.isnot(None)).all()
+            numeric_to_employee = {e.numeric_user_id: e.employee_id for e in employees}
         finally:
             db.close()
 
@@ -87,12 +86,12 @@ class AttendanceService:
         logger.info(f"请假审批记录: {len(approvals)} 条")
 
         for approval in approvals:
-            feishu_user_id = approval.get("user_id")
-            if not feishu_user_id:
+            numeric_user_id = approval.get("user_id")
+            if not numeric_user_id:
                 continue
 
-            # 将飞书user_id转换为我们的employee_id
-            employee_id = feishu_to_employee.get(feishu_user_id, feishu_user_id)
+            # 将飞书numeric_user_id转换为我们的employee_id
+            employee_id = numeric_to_employee.get(numeric_user_id, numeric_user_id)
 
             leaves = approval.get("leaves", [])
             if not leaves:
@@ -136,16 +135,16 @@ class AttendanceService:
                         # 判断是否算请假（还是算正常出勤）
                         is_real_leave = self.LEAVE_TYPES.get(leave_type, True)  # 默认算请假
 
-                        # 存入map
-                        if employee_id not in leave_map:
-                            leave_map[employee_id] = {}
-                        leave_map[employee_id][date_str] = {
+                        # 存入map（使用numeric_user_id作为key）
+                        if numeric_user_id not in leave_map:
+                            leave_map[numeric_user_id] = {}
+                        leave_map[numeric_user_id][date_str] = {
                             'type': leave_type,
                             'is_real_leave': is_real_leave,
                             'is_morning_leave': is_morning,
                             'is_afternoon_leave': is_afternoon
                         }
-                        logger.info(f"  DEBUG: employee_id={employee_id}, date={date_str}, type={leave_type}, morning={is_morning}, afternoon={is_afternoon}, real_leave={is_real_leave}")
+                        logger.info(f"  DEBUG: numeric_user_id={numeric_user_id}, date={date_str}, type={leave_type}, morning={is_morning}, afternoon={is_afternoon}, real_leave={is_real_leave}")
 
                         current = date.fromordinal(current.toordinal() + 1)
 
@@ -186,13 +185,13 @@ class AttendanceService:
           "status": 2  # 2=已通过
         }
         """
-        remedy_map: Dict[str, Dict[str, Dict]] = {}  # {employee_id: {date_str: {...}}}
+        remedy_map: Dict[str, Dict[str, Dict]] = {}  # {numeric_user_id: {date_str: {...}}}
 
-        # 构建 feishu_user_id -> employee_id 的映射
+        # 构建 numeric_user_id -> employee_id 的映射
         db = SessionLocal()
         try:
-            employees = db.query(Employee).filter(Employee.employee_id.isnot(None)).all()
-            feishu_to_employee = {e.feishu_user_id: e.employee_id for e in employees}
+            employees = db.query(Employee).filter(Employee.numeric_user_id.isnot(None)).all()
+            numeric_to_employee = {e.numeric_user_id: e.employee_id for e in employees}
         finally:
             db.close()
 
@@ -207,12 +206,12 @@ class AttendanceService:
         logger.info(f"补卡审批记录: {len(remedies)} 条")
 
         for remedy in remedies:
-            feishu_user_id = remedy.get("user_id")
-            if not feishu_user_id:
+            numeric_user_id = remedy.get("user_id")
+            if not numeric_user_id:
                 continue
 
-            # 将飞书user_id转换为我们的employee_id
-            employee_id = feishu_to_employee.get(feishu_user_id, feishu_user_id)
+            # 将飞书numeric_user_id转换为我们的employee_id
+            employee_id = numeric_to_employee.get(numeric_user_id, numeric_user_id)
 
             remedy_date_str = str(remedy.get("remedy_date", ""))
             work_type = remedy.get("work_type")  # 1=上班卡, 2=下班卡
@@ -221,21 +220,22 @@ class AttendanceService:
             if not remedy_date_str or status != 2:
                 continue  # 只处理已通过的补卡
 
-            if employee_id not in remedy_map:
-                remedy_map[employee_id] = {}
+            # 存入map（使用numeric_user_id作为key）
+            if numeric_user_id not in remedy_map:
+                remedy_map[numeric_user_id] = {}
 
-            if remedy_date_str not in remedy_map[employee_id]:
-                remedy_map[employee_id][remedy_date_str] = {
+            if remedy_date_str not in remedy_map[numeric_user_id]:
+                remedy_map[numeric_user_id][remedy_date_str] = {
                     'is_morning_remedied': False,
                     'is_afternoon_remedied': False
                 }
 
             if work_type == 1:
-                remedy_map[employee_id][remedy_date_str]['is_morning_remedied'] = True
-                logger.info(f"  DEBUG: employee_id={employee_id}, date={remedy_date_str}, 补上班卡")
+                remedy_map[numeric_user_id][remedy_date_str]['is_morning_remedied'] = True
+                logger.info(f"  DEBUG: numeric_user_id={numeric_user_id}, date={remedy_date_str}, 补上班卡")
             elif work_type == 2:
-                remedy_map[employee_id][remedy_date_str]['is_afternoon_remedied'] = True
-                logger.info(f"  DEBUG: employee_id={employee_id}, date={remedy_date_str}, 补下班卡")
+                remedy_map[numeric_user_id][remedy_date_str]['is_afternoon_remedied'] = True
+                logger.info(f"  DEBUG: numeric_user_id={numeric_user_id}, date={remedy_date_str}, 补下班卡")
 
         total = sum(len(v) for v in remedy_map.values())
         logger.info(f"补卡记录映射: {len(remedy_map)} 人，共 {total} 条")
@@ -346,15 +346,19 @@ class AttendanceService:
         last_day = calendar.monthrange(year, month)[1]
         end_date = f"{year}-{month:02d}-{last_day:02d}"
 
-        # 获取所有员工的employee_id
+        # 获取所有员工的numeric_user_id（飞书考勤API用）
         db = SessionLocal()
         try:
-            employees = db.query(Employee).filter(Employee.employee_id.isnot(None)).all()
-            employee_ids = [e.employee_id for e in employees]
+            employees = db.query(Employee).filter(Employee.numeric_user_id.isnot(None)).all()
+            numeric_user_ids = [e.numeric_user_id for e in employees]
+            # 构建 numeric_user_id -> employee_id 的映射
+            numeric_to_employee = {e.numeric_user_id: e.employee_id for e in employees}
+            # 构建 feishu_user_id -> employee_id 的映射
+            feishu_to_employee = {e.feishu_user_id: e.employee_id for e in employees}
         finally:
             db.close()
 
-        if not employee_ids:
+        if not numeric_user_ids:
             return {"status": "error", "msg": "没有员工数据，请先同步员工"}
 
         # 请假记录查询范围扩展：上月15日到下月15日（覆盖跨月审批）
@@ -366,18 +370,18 @@ class AttendanceService:
         leave_end_date = f"{leave_end_year}-{leave_end_month:02d}-15"
 
         # 优先级1：拉取请假记录（扩展范围覆盖跨月审批）
-        leave_map = self._build_leave_map(leave_start_date, leave_end_date, employee_ids)
+        leave_map = self._build_leave_map(leave_start_date, leave_end_date, numeric_user_ids)
 
         # 优先级2：拉取补卡记录
-        remedy_map = self._build_remedy_map(start_date, end_date, employee_ids)
+        remedy_map = self._build_remedy_map(start_date, end_date, numeric_user_ids)
 
         # 从飞书拉取原始考勤数据
-        records = self.feishu.get_attendance_records(start_date, end_date, user_ids=employee_ids)
+        records = self.feishu.get_attendance_records(start_date, end_date, user_ids=numeric_user_ids)
         if not records:
             return {"status": "error", "msg": "未获取到考勤数据"}
 
-        # 构建 feishu_user_id -> employee_id 的映射（供后续使用）
-        feishu_to_employee = {e.feishu_user_id: e.employee_id for e in employees}
+        # 构建 numeric_user_id -> employee_id 的映射（供后续使用）
+        # 同时保留 feishu_user_id -> employee_id 的映射
 
         db = SessionLocal()
         saved = 0
@@ -389,15 +393,15 @@ class AttendanceService:
                     continue
 
                 work_date = datetime.strptime(str(day_int), '%Y%m%d').date()
-                feishu_user_id = record.get("user_id")
+                numeric_user_id = record.get("user_id")
                 date_str = str(day_int)
 
-                # 将飞书user_id转换为我们的employee_id
-                user_id = feishu_to_employee.get(feishu_user_id, feishu_user_id)
+                # 将飞书numeric_user_id转换为我们的employee_id
+                user_id = numeric_to_employee.get(numeric_user_id, numeric_user_id)
 
                 # 获取请假和补卡信息
-                leave_info = leave_map.get(user_id, {}).get(date_str, {})
-                remedy_info = remedy_map.get(user_id, {}).get(date_str, {})
+                leave_info = leave_map.get(numeric_user_id, {}).get(date_str, {})
+                remedy_info = remedy_map.get(numeric_user_id, {}).get(date_str, {})
 
                 # 从records数组提取打卡时间和状态
                 checkin_time = None

@@ -15,6 +15,7 @@ class Employee(Base):
     name = Column(String(128), nullable=False)
     department = Column(String(128))
     employee_id = Column(String(64))
+    numeric_user_id = Column(String(64))  # 飞书 numeric user_id，用于考勤API
     mobile = Column(String(32))
     base_salary = Column(Numeric(10, 2), default=0)
     performance_ratio = Column(Numeric(5, 2), default=1.0)
