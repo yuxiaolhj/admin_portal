@@ -87,7 +87,8 @@ class AttendanceService:
 
             # 飞书返回的user_id就是我们的employee_id，直接使用
 
-            leaves = approval.get("leaves", [])
+            # 注意：飞书请假API返回的是"outs"字段，不是"leaves"
+            leaves = approval.get("outs", [])
             if not leaves:
                 continue
 
