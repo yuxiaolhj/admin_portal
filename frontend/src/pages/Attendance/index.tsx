@@ -82,7 +82,7 @@ export default function Attendance() {
     { title: '考勤工资(元)', dataIndex: 'deduction_amount', key: 'deduction_amount', render: (v: number) => {
       if (v > 0) return <Tag color="green">+{v.toFixed(0)}</Tag>;  // 满勤奖
       if (v < 0) return <Tag color="red">{v.toFixed(0)}</Tag>;     // 迟到扣款
-      return '-';
+      return <Tag>0</Tag>;  // 无全勤奖也无扣款
     }},
     { title: '状态', dataIndex: 'confirmed', key: 'confirmed', render: (v: boolean) => v ? <Tag icon={<CheckCircleOutlined />} color="success">已确认</Tag> : <Tag color="warning">待确认</Tag> },
   ];
