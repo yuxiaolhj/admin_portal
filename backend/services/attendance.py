@@ -1,10 +1,13 @@
 import pandas as pd
+import logging
 from datetime import datetime, date
 from typing import List, Dict, Any, Optional
 from sqlalchemy.orm import Session
 
 from models import AttendanceRecord, AttendanceSummary, Employee, SessionLocal
 from services.feishu import FeishuClient
+
+logger = logging.getLogger(__name__)
 
 
 class AttendanceService:
@@ -22,6 +25,44 @@ class AttendanceService:
 
     # 迟到扣款规则（元/分钟）
     LATE_DEDUCTION_PER_MINUTE = 10.0
+
+    def _determine_status(self, check_in_result: str, check_out_result: str, check_in_supplement: str = None, check_out_supplement: str = None) -> str:
+        """根据飞书返回的打卡结果判断考勤状态"""
+        # Normal - 正常
+        # Late - 迟到
+        # Early - 早退
+        # NoNeedCheck - 不需要打卡（周末/请假）
+        # Absent - 缺勤
+        # GoOut - 外出
+        # Leave - 请假
+        # Missed - 漏打卡
+
+        # 检查是否有请假/外出等特殊情况
+        supplement = check_in_supplement or check_out_supplement or ""
+        if "Leave" in str(supplement):
+            return "leave"
+        if "GoOut" in str(supplement):
+            return "leave"
+
+        if check_in_result == "Normal" and check_out_result == "Normal":
+            return "normal"
+        if check_in_result == "Late" or check_out_result == "Late":
+            return "late"
+        if check_in_result == "Early" or check_out_result == "Early":
+            return "early"
+        if check_in_result == "NoNeedCheck" and check_out_result == "NoNeedCheck":
+            # 双方都不需要打卡，可能是周末
+            return "normal"  # 周末算正常
+        if check_in_result == "NoNeedCheck" or check_out_result == "NoNeedCheck":
+            # 一方需要打卡，一方不需要
+            return "normal"
+        if check_in_result == "Absent" or check_out_result == "Absent":
+            return "absent"
+        if check_in_result == "Missed" or check_out_result == "Missed":
+            return "missed"
+        if not check_in_result and not check_out_result:
+            return "absent"
+        return "normal"
 
     def __init__(self):
         self.feishu = FeishuClient()
@@ -105,25 +146,42 @@ class AttendanceService:
                 # 转换日期格式：20260301 -> date object
                 work_date = datetime.strptime(str(day_int), '%Y%m%d').date()
 
-                # 从records数组提取打卡时间
+                # 从records数组提取打卡时间和状态
                 checkin_time = None
                 checkout_time = None
+                check_in_result = None
+                check_out_result = None
                 punch_records = record.get("records", [])
                 if punch_records:
                     rec = punch_records[0]
-                    # check_in_shift_time 是时间戳字符串
-                    checkin_ts = rec.get("check_in_shift_time")
-                    checkout_ts = rec.get("check_out_shift_time")
-                    if checkin_ts:
+                    # 实际打卡时间
+                    check_in_record = rec.get("check_in_record", {})
+                    check_out_record = rec.get("check_out_record", {})
+                    if check_in_record.get("check_time"):
                         try:
-                            checkin_time = datetime.fromtimestamp(int(checkin_ts))
+                            checkin_time = datetime.fromtimestamp(int(check_in_record["check_time"]))
                         except:
                             pass
-                    if checkout_ts:
+                    if check_out_record.get("check_time"):
                         try:
-                            checkout_time = datetime.fromtimestamp(int(checkout_ts))
+                            checkout_time = datetime.fromtimestamp(int(check_out_record["check_time"]))
                         except:
                             pass
+                    check_in_result = rec.get("check_in_result", "")
+                    check_out_result = rec.get("check_out_result", "")
+                    check_in_supplement = rec.get("check_in_result_supplement", "")
+                    check_out_supplement = rec.get("check_out_result_supplement", "")
+
+                # 判断考勤状态
+                status = self._determine_status(check_in_result, check_out_result, check_in_supplement, check_out_supplement)
+
+                # 计算迟到分钟数
+                late_minutes = 0
+                if status == "late" and checkin_time:
+                    # 假设上班时间是9:00 (09:00:00)
+                    shift_time = datetime.combine(work_date, datetime.strptime("09:00:00", "%H:%M:%S").time())
+                    if checkin_time > shift_time:
+                        late_minutes = int((checkin_time - shift_time).total_seconds() / 60)
 
                 # 写入数据库
                 existing = db.query(AttendanceRecord).filter(
@@ -134,13 +192,16 @@ class AttendanceService:
                 if existing:
                     existing.checkin_time = checkin_time
                     existing.checkout_time = checkout_time
+                    existing.status = status
+                    existing.late_minutes = late_minutes
                 else:
                     new_record = AttendanceRecord(
                         user_id=record.get("user_id"),
                         work_date=work_date,
                         checkin_time=checkin_time,
                         checkout_time=checkout_time,
-                        status="normal",
+                        status=status,
+                        late_minutes=late_minutes,
                         work_month=work_month
                     )
                     db.add(new_record)
@@ -251,3 +312,64 @@ class AttendanceService:
             ]
         finally:
             db.close()
+
+    def export_excel(self, work_month: str) -> Optional[str]:
+        """导出月度考勤Excel报表"""
+        try:
+            from openpyxl import Workbook
+            from openpyxl.styles import Font, Alignment, PatternFill, Border, Side
+            from openpyxl.utils import get_column_letter
+
+            year, month = map(int, work_month.split("-"))
+            import calendar
+            last_day = calendar.monthrange(year, month)[1]
+
+            # 获取汇总数据
+            report = self.get_monthly_report(work_month)
+            if not report:
+                return None
+
+            wb = Workbook()
+            ws = wb.active
+            ws.title = f"{month}月考勤"
+
+            # 表头
+            headers = ["序号", "姓名"] + [str(i) for i in range(1, last_day + 1)] + ["应出勤", "实际出勤", "迟到", "早退", "请假", "旷工", "扣款", "签字"]
+            for col, header in enumerate(headers, 1):
+                cell = ws.cell(row=1, column=col, value=header)
+                cell.font = Font(bold=True)
+                cell.alignment = Alignment(horizontal='center')
+
+            # 数据行
+            for row_idx, emp in enumerate(report, 2):
+                ws.cell(row=row_idx, column=1, value=row_idx - 1)
+                ws.cell(row=row_idx, column=2, value=emp["name"])
+
+                # 出勤天数填 √
+                for day in range(1, last_day + 1):
+                    ws.cell(row=row_idx, column=day + 2, value="√")
+
+                # 统计列
+                col_idx = last_day + 3
+                ws.cell(row=row_idx, column=col_idx, value=last_day)  # 应出勤
+                ws.cell(row=row_idx, column=col_idx + 1, value=emp["normal_days"])  # 实际出勤
+                ws.cell(row=row_idx, column=col_idx + 2, value=emp["late_days"])  # 迟到
+                ws.cell(row=row_idx, column=col_idx + 3, value=0)  # 早退
+                ws.cell(row=row_idx, column=col_idx + 4, value=emp["leave_days"])  # 请假
+                ws.cell(row=row_idx, column=col_idx + 5, value=emp["absent_days"])  # 旷工
+                ws.cell(row=row_idx, column=col_idx + 6, value=emp["deduction_amount"])  # 扣款
+
+            # 调整列宽
+            ws.column_dimensions['A'].width = 6
+            ws.column_dimensions['B'].width = 10
+            for i in range(3, last_day + 3):
+                ws.column_dimensions[get_column_letter(i)].width = 4
+
+            # 保存
+            filename = f"/tmp/attendance_{work_month}.xlsx"
+            wb.save(filename)
+            return filename
+
+        except Exception as e:
+            logger.error(f"导出Excel失败: {e}")
+            return None

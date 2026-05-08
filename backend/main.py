@@ -256,6 +256,22 @@ def get_attendance_report(work_month: str):
     return {"status": "success", "work_month": work_month, "total": len(data), "data": data}
 
 
+@app.get("/report/attendance/{work_month}/excel")
+def download_attendance_excel(work_month: str):
+    """下载月度考勤Excel报表"""
+    service = AttendanceService()
+    filename = service.export_excel(work_month)
+    if not filename:
+        raise HTTPException(status_code=500, detail="导出失败")
+
+    from fastapi.responses import FileResponse
+    return FileResponse(
+        filename,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        filename=f"考勤报表_{work_month}.xlsx"
+    )
+
+
 @app.post("/report/confirm")
 def confirm_attendance(req: ConfirmRequest):
     db = SessionLocal()
