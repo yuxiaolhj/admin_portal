@@ -508,71 +508,116 @@ class AttendanceService:
             employees = db.query(Employee).filter(Employee.employee_id.isnot(None)).all()
             base_salary_map = {e.employee_id: float(e.base_salary or 0) for e in employees}
 
-            summaries = {}
+            # 初始化用户汇总数据
+            for uid in user_ids:
+                summaries[uid] = {
+                    "normal_days": 0.0,
+                    "late_days": 0,
+                    "absent_days": 0.0,
+                    "leave_days": 0.0,
+                    "leave_types_summary": {},
+                    "late_minutes_total": 0,
+                    "late_deduction_total": 0.0,
+                    "base_salary": base_salary_map.get(uid, 0),
+                    "has_leave": False,  # 是否有请假
+                    "has_late": False,   # 是否有迟到
+                }
+
+            # 按用户分组统计
+            records = db.query(AttendanceRecord).filter(
+                AttendanceRecord.work_month == work_month
+            ).all()
+
             for r in records:
                 uid = r.user_id
                 if uid not in summaries:
-                    summaries[uid] = {
-                        "normal_days": 0.0,
-                        "late_days": 0,
-                        "absent_days": 0.0,
-                        "leave_days": 0.0,
-                        "leave_types_summary": {},  # {产假: 15.5天, 病假: 2天}
-                        "late_minutes_total": 0,
-                        "late_deduction_total": 0.0,
-                        "base_salary": base_salary_map.get(uid, 0)
-                    }
+                    continue
+
+                # 判断是否工作日（周末不计入实际出勤）
+                is_workday = self._is_workday(r)
 
                 # 判断上午状态并统计
                 morning_status = self._get_half_day_status(r, is_morning=True)
                 if morning_status == "normal":
-                    summaries[uid]["normal_days"] += 0.5
+                    if is_workday:  # 只有工作日才计入正常出勤
+                        summaries[uid]["normal_days"] += 0.5
                 elif morning_status == "late":
-                    summaries[uid]["normal_days"] += 0.5
+                    if is_workday:
+                        summaries[uid]["normal_days"] += 0.5
                     summaries[uid]["late_days"] += 1
                     summaries[uid]["late_minutes_total"] += r.late_minutes or 0
+                    summaries[uid]["has_late"] = True
                     # 计算扣款
                     deduction = self._calculate_late_deduction(r.late_minutes or 0, summaries[uid]["base_salary"])
                     summaries[uid]["late_deduction_total"] += deduction
                 elif morning_status == "absent":
-                    summaries[uid]["absent_days"] += 0.5
+                    if is_workday:
+                        summaries[uid]["absent_days"] += 0.5
                 elif morning_status == "leave":
+                    summaries[uid]["has_leave"] = True
                     if r.is_morning_leave and r.leave_type and not self.LEAVE_TYPES.get(r.leave_type, True):
-                        summaries[uid]["normal_days"] += 0.5
+                        # 外勤/外出/出差算正常出勤
+                        if is_workday:
+                            summaries[uid]["normal_days"] += 0.5
                     else:
-                        summaries[uid]["leave_days"] += 0.5
+                        if is_workday:
+                            summaries[uid]["leave_days"] += 0.5
                         # 记录请假类型
                         if r.leave_type:
                             leave_type_key = r.leave_type
                             if leave_type_key not in summaries[uid]["leave_types_summary"]:
                                 summaries[uid]["leave_types_summary"][leave_type_key] = 0.0
-                            summaries[uid]["leave_types_summary"][leave_type_key] += 0.5
+                            if is_workday:
+                                summaries[uid]["leave_types_summary"][leave_type_key] += 0.5
 
                 # 判断下午状态并统计
                 afternoon_status = self._get_half_day_status(r, is_morning=False)
                 if afternoon_status == "normal":
-                    summaries[uid]["normal_days"] += 0.5
-                elif afternoon_status == "late":
-                    summaries[uid]["normal_days"] += 0.5
-                    summaries[uid]["late_days"] += 1
-                elif afternoon_status == "absent":
-                    summaries[uid]["absent_days"] += 0.5
-                elif afternoon_status == "leave":
-                    if r.is_afternoon_leave and r.leave_type and not self.LEAVE_TYPES.get(r.leave_type, True):
+                    if is_workday:
                         summaries[uid]["normal_days"] += 0.5
+                elif afternoon_status == "late":
+                    if is_workday:
+                        summaries[uid]["normal_days"] += 0.5
+                    summaries[uid]["late_days"] += 1
+                    summaries[uid]["late_minutes_total"] += r.late_minutes or 0
+                    summaries[uid]["has_late"] = True
+                elif afternoon_status == "absent":
+                    if is_workday:
+                        summaries[uid]["absent_days"] += 0.5
+                elif afternoon_status == "leave":
+                    summaries[uid]["has_leave"] = True
+                    if r.is_afternoon_leave and r.leave_type and not self.LEAVE_TYPES.get(r.leave_type, True):
+                        # 外勤/外出/出差算正常出勤
+                        if is_workday:
+                            summaries[uid]["normal_days"] += 0.5
                     else:
-                        summaries[uid]["leave_days"] += 0.5
-                        # 记录请假类型
+                        if is_workday:
+                            summaries[uid]["leave_days"] += 0.5
                         if r.leave_type:
                             leave_type_key = r.leave_type
                             if leave_type_key not in summaries[uid]["leave_types_summary"]:
                                 summaries[uid]["leave_types_summary"][leave_type_key] = 0.0
-                            summaries[uid]["leave_types_summary"][leave_type_key] += 0.5
+                            if is_workday:
+                                summaries[uid]["leave_types_summary"][leave_type_key] += 0.5
 
             # 写入汇总表
             for uid, stats in summaries.items():
                 # 将请假类型汇总转换为字符串
                 leave_types_str = ",".join([f"{k}:{v}天" for k, v in stats["leave_types_summary"].items()])
+
+                # 计算考勤工资（全勤奖200元）
+                # 满勤条件：没有请假、没有迟到（外勤/外出/出差不算请假）
+                has_real_leave = stats["leave_days"] > 0  # 有真正的请假
+                has_deduction = stats["has_late"]  # 有迟到
+                if not has_real_leave and not has_deduction:
+                    # 满勤：+200元全勤奖
+                    attendance_wage = 200.0
+                elif has_deduction and not has_real_leave:
+                    # 无请假但有迟到：扣款（全勤奖被扣除）
+                    attendance_wage = -stats["late_deduction_total"]
+                else:
+                    # 有请假（外勤等不算请假）或无贡献：0
+                    attendance_wage = 0.0
 
                 existing = db.query(AttendanceSummary).filter(
                     AttendanceSummary.user_id == uid,
@@ -587,7 +632,7 @@ class AttendanceService:
                     existing.leave_days = stats["leave_days"]
                     existing.leave_types = leave_types_str
                     existing.late_minutes_total = stats["late_minutes_total"]
-                    existing.deduction_amount = stats["late_deduction_total"]
+                    existing.deduction_amount = attendance_wage  # 改为考勤工资
                 else:
                     summary = AttendanceSummary(
                         user_id=uid,
@@ -599,7 +644,7 @@ class AttendanceService:
                         leave_days=stats["leave_days"],
                         leave_types=leave_types_str,
                         late_minutes_total=stats["late_minutes_total"],
-                        deduction_amount=stats["late_deduction_total"]
+                        deduction_amount=attendance_wage  # 改为考勤工资
                     )
                     db.add(summary)
 
@@ -631,6 +676,15 @@ class AttendanceService:
             daily_salary = base_salary / 21.75
             half_day_salary = daily_salary / 2
             return round(half_day_salary, 2)
+
+    def _is_workday(self, record: AttendanceRecord) -> bool:
+        """判断当天是否为工作日（排除周末）"""
+        # 如果 record 的 work_date 是周末，不计入正常出勤统计
+        from datetime import date
+        if hasattr(record, 'work_date') and isinstance(record.work_date, date):
+            # 0=Monday, 6=Sunday
+            return record.work_date.weekday() < 5
+        return True
 
     def _get_half_day_status(self, record: AttendanceRecord, is_morning: bool) -> str:
         """

@@ -79,7 +79,11 @@ export default function Attendance() {
       return <Tag color="blue">{types || `${v}天`}</Tag>;
     }},
     { title: '缺勤(天)', dataIndex: 'absent_days', key: 'absent_days', render: (v: number) => v > 0 ? <Tag color="red">{formatDays(v)}</Tag> : v },
-    { title: '扣款(元)', dataIndex: 'deduction_amount', key: 'deduction_amount', render: (v: number) => v > 0 ? <Tag color="red">¥{v.toFixed(2)}</Tag> : '-' },
+    { title: '考勤工资(元)', dataIndex: 'deduction_amount', key: 'deduction_amount', render: (v: number) => {
+      if (v > 0) return <Tag color="green">+{v.toFixed(0)}</Tag>;  // 满勤奖
+      if (v < 0) return <Tag color="red">{v.toFixed(0)}</Tag>;     // 迟到扣款
+      return '-';
+    }},
     { title: '状态', dataIndex: 'confirmed', key: 'confirmed', render: (v: boolean) => v ? <Tag icon={<CheckCircleOutlined />} color="success">已确认</Tag> : <Tag color="warning">待确认</Tag> },
   ];
 
