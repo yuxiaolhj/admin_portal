@@ -508,6 +508,10 @@ class AttendanceService:
             employees = db.query(Employee).filter(Employee.employee_id.isnot(None)).all()
             base_salary_map = {e.employee_id: float(e.base_salary or 0) for e in employees}
 
+            # 收集所有有记录的用户ID
+            user_ids = set(r.user_id for r in records)
+
+            summaries = {}
             # 初始化用户汇总数据
             for uid in user_ids:
                 summaries[uid] = {
