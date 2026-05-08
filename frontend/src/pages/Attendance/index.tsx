@@ -1,12 +1,13 @@
 import { useState, useEffect } from 'react';
-import { Card, Table, Tag, Button, message, Space, Select } from 'antd';
-import { SyncOutlined, CheckCircleOutlined } from '@ant-design/icons';
+import { Card, Table, Tag, Button, message, Space, Select, Modal } from 'antd';
+import { SyncOutlined, CheckCircleOutlined, DownloadOutlined } from '@ant-design/icons';
 import { attendanceApi, AttendanceRecord } from '../../api';
 
 export default function Attendance() {
   const [loading, setLoading] = useState(false);
+  const [syncing, setSyncing] = useState(false);
   const [data, setData] = useState<AttendanceRecord[]>([]);
-  const [selectedMonth, setSelectedMonth] = useState('2026-05');
+  const [selectedMonth, setSelectedMonth] = useState('2026-03');
   const [selectedRows, setSelectedRows] = useState<AttendanceRecord[]>([]);
 
   const fetchData = async () => {
@@ -24,6 +25,31 @@ export default function Attendance() {
   useEffect(() => {
     fetchData();
   }, [selectedMonth]);
+
+  const handleSync = async () => {
+    Modal.confirm({
+      title: '确认同步',
+      content: `确定要同步 ${selectedMonth} 的考勤数据吗？`,
+      okText: '确定',
+      cancelText: '取消',
+      onOk: async () => {
+        setSyncing(true);
+        try {
+          await attendanceApi.syncAndCalculate(selectedMonth);
+          message.success('同步成功');
+          fetchData();
+        } catch (err) {
+          message.error('同步失败');
+        } finally {
+          setSyncing(false);
+        }
+      }
+    });
+  };
+
+  const handleDownloadExcel = () => {
+    window.open(attendanceApi.downloadExcel(selectedMonth), '_blank');
+  };
 
   const handleConfirm = async () => {
     if (selectedRows.length === 0) {
@@ -47,9 +73,10 @@ export default function Attendance() {
     { title: '部门', dataIndex: 'department', key: 'department' },
     { title: '正常(天)', dataIndex: 'normal_days', key: 'normal_days' },
     { title: '迟到(天)', dataIndex: 'late_days', key: 'late_days', render: (v: number) => v > 0 ? <Tag color="orange">{v}</Tag> : v },
-    { title: '缺勤(天)', dataIndex: 'absent_days', key: 'absent_days', render: (v: number) => v > 0 ? <Tag color="red">{v}</Tag> : v },
+    { title: '迟到分钟', dataIndex: 'late_minutes_total', key: 'late_minutes_total', render: (v: number) => v > 0 ? <Tag color="orange">{v}分钟</Tag> : '-' },
     { title: '请假(天)', dataIndex: 'leave_days', key: 'leave_days' },
-    { title: '扣款(元)', dataIndex: 'deduction_amount', key: 'deduction_amount', render: (v: number) => v > 0 ? `¥${v.toFixed(2)}` : '-' },
+    { title: '缺勤(天)', dataIndex: 'absent_days', key: 'absent_days', render: (v: number) => v > 0 ? <Tag color="red">{v}</Tag> : v },
+    { title: '扣款(元)', dataIndex: 'deduction_amount', key: 'deduction_amount', render: (v: number) => v > 0 ? <Tag color="red">¥{v.toFixed(2)}</Tag> : '-' },
     { title: '状态', dataIndex: 'confirmed', key: 'confirmed', render: (v: boolean) => v ? <Tag icon={<CheckCircleOutlined />} color="success">已确认</Tag> : <Tag color="warning">待确认</Tag> },
   ];
 
@@ -73,7 +100,12 @@ export default function Attendance() {
             ]}
             style={{ width: 120 }}
           />
-          <Button icon={<SyncOutlined />} onClick={fetchData}>刷新</Button>
+          <Button icon={<SyncOutlined />} onClick={handleSync} loading={syncing}>
+            同步
+          </Button>
+          <Button icon={<DownloadOutlined />} onClick={handleDownloadExcel}>
+            下载Excel
+          </Button>
           <Button type="primary" onClick={handleConfirm} disabled={selectedRows.length === 0}>
             确认选中 ({selectedRows.length})
           </Button>

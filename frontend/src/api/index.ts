@@ -40,6 +40,14 @@ export const attendanceApi = {
     api.post<{ status: string; work_month: string; steps: object }>(
       `/workflow/monthly-sync/${workMonth}`
     ),
+  downloadExcel: (workMonth: string) =>
+    `${api.defaults.baseURL}/report/attendance/${workMonth}/excel`,
+  syncAndCalculate: async (workMonth: string) => {
+    // 一键同步：先同步考勤，再计算汇总
+    await api.post(`/sync/attendance/${workMonth}`);
+    await api.post(`/calculate/${workMonth}`);
+    return true;
+  },
 };
 
 // ========== 员工相关 ==========
