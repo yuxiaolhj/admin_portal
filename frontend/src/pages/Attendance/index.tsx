@@ -76,7 +76,9 @@ export default function Attendance() {
     { title: '请假(天)', dataIndex: 'leave_days', key: 'leave_days', render: (v: number, record: AttendanceRecord) => {
       if (v === 0) return v;
       const types = record.leave_types || '';
-      return <Tag color="blue">{types || `${v}天`}</Tag>;
+      // 飞书API有时返回"default"作为请假类型，实际是未设置类型的请假
+      const displayTypes = types.replace(/default:/g, '请假:').replace(/^default$/, '请假');
+      return <Tag color="blue">{displayTypes || `${v}天`}</Tag>;
     }},
     { title: '缺勤(天)', dataIndex: 'absent_days', key: 'absent_days', render: (v: number) => v > 0 ? <Tag color="red">{formatDays(v)}</Tag> : v },
     { title: '考勤工资(元)', dataIndex: 'deduction_amount', key: 'deduction_amount', render: (v: number) => {

@@ -33,20 +33,20 @@ export interface AttendanceRecord {
 export const attendanceApi = {
   getReport: (workMonth: string) =>
     api.get<{ status: string; work_month: string; total: number; data: AttendanceRecord[] }>(
-      `/report/attendance/${workMonth}`
+      `/api/report/attendance/${workMonth}`
     ),
   confirm: (req: { user_ids: string[]; work_month: string }) =>
-    api.post<{ status: string; updated: number }>('/report/confirm', req),
+    api.post<{ status: string; updated: number }>('/api/report/confirm', req),
   syncWorkflow: (workMonth: string) =>
     api.post<{ status: string; work_month: string; steps: object }>(
-      `/workflow/monthly-sync/${workMonth}`
+      `/api/workflow/monthly-sync/${workMonth}`
     ),
   downloadExcel: (workMonth: string) =>
-    `${api.defaults.baseURL}/report/attendance/${workMonth}/excel`,
+    `${api.defaults.baseURL}/api/report/attendance/${workMonth}/excel`,
   syncAndCalculate: async (workMonth: string) => {
     // 一键同步：先同步考勤，再计算汇总
-    await api.post(`/sync/attendance/${workMonth}`);
-    await api.post(`/calculate/${workMonth}`);
+    await api.post(`/api/sync/attendance/${workMonth}`);
+    await api.post(`/api/calculate/${workMonth}`);
     return true;
   },
 };
@@ -64,9 +64,9 @@ export interface Employee {
 
 export const employeeApi = {
   getList: (keyword?: string) =>
-    api.get<{ status: string; total: number; data: Employee[] }>('/employee', { params: { keyword } }),
+    api.get<{ status: string; total: number; data: Employee[] }>('/api/employee', { params: { keyword } }),
   sync: () =>
-    api.post<{ status: string; synced: number }>('/sync/employees'),
+    api.post<{ status: string; synced: number }>('/api/sync/employees'),
 };
 
 // ========== 工资相关 ==========
@@ -90,17 +90,17 @@ export interface SalaryRecord {
 export const salaryApi = {
   calculate: (workMonth: string) =>
     api.post<{ status: string; total: number; calculated: number; data: SalaryRecord[] }>(
-      `/salary/calculate/${workMonth}`
+      `/api/salary/calculate/${workMonth}`
     ),
   getReport: (workMonth: string) =>
     api.get<{ status: string; work_month: string; total: number; data: SalaryRecord[] }>(
-      `/salary/report/${workMonth}`
+      `/api/salary/report/${workMonth}`
     ),
   confirm: (req: { user_ids: string[]; work_month: string }) =>
-    api.post<{ status: string; updated: number }>('/salary/confirm', req),
+    api.post<{ status: string; updated: number }>('/api/salary/confirm', req),
   sendMessages: (workMonth: string) =>
     api.post<{ status: string; total: number; success: number; failed: number }>(
-      `/message/salary/${workMonth}`
+      `/api/message/salary/${workMonth}`
     ),
 };
 
