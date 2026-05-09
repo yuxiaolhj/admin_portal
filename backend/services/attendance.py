@@ -24,29 +24,43 @@ class AttendanceService:
         "missed": "漏打卡"
     }
 
-    # 迟到扣款规则（元/分钟）
-    LATE_DEDUCTION_PER_MINUTE = 10.0
+    # 外出/外勤/出差关键字（用于从飞书API推断类型）
+    OUTING_KEYWORDS = ["外出", "外勤", "出差", "出差申请", "外出申请"]
 
-    # 请假类型分类：True=算请假（扣除实际出勤），False=算正常出勤（不扣除）
-    # 注意：调休/年假/等使用余额的假期不扣除实际出勤，因为余额本身已包含时间
+    # 请假类型分类
+    # is_leave: 是否算请假（影响实际出勤统计）
+    # is_paid: 是否带薪（带薪假不扣工资）
     LEAVE_TYPES = {
-        # 算请假（扣除实际出勤）
-        "病假": True,      # 病假不扣全勤，但扣实际出勤
-        "事假": True,      # 事假扣实际出勤
-        # 算正常出勤（不扣除实际出勤）
-        "年假": False,     # 年假余额，不扣实际出勤
-        "调休假": False,   # 调休余额，不扣实际出勤
-        "产假": False,     # 产假是特殊假期
-        "婚假": False,     # 婚假是特殊假期
-        "丧假": False,     # 丧假是特殊假期
-        # 外出/外勤/出差不算请假，算正常出勤
-        "外勤": False,
-        "外出": False,
-        "出差": False,
-        "忘打卡补卡": False,
+        # 带薪假（不扣工资，算请假记录）
+        "年假": {"is_leave": True, "is_paid": True},
+        "调休假": {"is_leave": True, "is_paid": True},
+        "产假": {"is_leave": True, "is_paid": True},
+        "婚假": {"is_leave": True, "is_paid": True},
+        "丧假": {"is_leave": True, "is_paid": True},
+        # 扣薪假（扣工资）
+        "病假": {"is_leave": True, "is_paid": False},   # 按当地最低工资80%发放
+        "事假": {"is_leave": True, "is_paid": False},    # 扣当日全额薪资
+        # 外出/外勤/出差（不算请假，算正常出勤，优先级最高）
+        "外勤": {"is_leave": False, "is_paid": True},
+        "外出": {"is_leave": False, "is_paid": True},
+        "出差": {"is_leave": False, "is_paid": True},
         # 飞书API有时返回"default"，需要根据reason推断
         "default": None,  # 待推断
+        "请假": {"is_leave": True, "is_paid": False},   # 默认算扣薪假
     }
+
+    # 全勤奖相关
+    FULL_ATTENDANCE_BONUS = 200.0  # 全勤奖金额
+
+    # 补卡限制：每月最多2次
+    MAX_REMEDY_PER_MONTH = 2
+
+    # 迟到扣款规则（元/次）
+    LATE_DEDUCTION_RULES = [
+        (15, 10.0),    # ≤15分钟：10元
+        (30, 20.0),    # 15-30分钟：20元
+        (999, None),   # >30分钟：按0.5天工资扣除
+    ]
 
     def _build_leave_map(self, start_date: str, end_date: str, user_ids: List[str] = None) -> Dict[str, Dict[str, Dict]]:
         """
@@ -159,22 +173,24 @@ class AttendanceService:
                         if leave_type == "default":
                             # 根据reason关键字推断类型
                             reason_lower = reason.lower()
-                            if any(kw in reason_lower for kw in ["外出", "外勤", "出差"]):
+                            if any(kw in reason_lower for kw in self.OUTING_KEYWORDS):
                                 leave_type_key = "外出"  # 算正常出勤
                             else:
                                 leave_type_key = "请假"  # 其他默认算请假
-                        is_real_leave = self.LEAVE_TYPES.get(leave_type_key, True)  # 默认算请假
 
-                        # 存入map（使用numeric_user_id作为key）
+                        leave_type_info = self.LEAVE_TYPES.get(leave_type_key, {"is_leave": True, "is_paid": False})
+
+                        # 存入map
                         if employee_id not in leave_map:
                             leave_map[employee_id] = {}
                         leave_map[employee_id][date_str] = {
                             'type': leave_type_key,
-                            'is_real_leave': is_real_leave,
+                            'is_leave': leave_type_info.get("is_leave", True),
+                            'is_paid': leave_type_info.get("is_paid", False),
                             'is_morning_leave': is_morning,
                             'is_afternoon_leave': is_afternoon
                         }
-                        logger.info(f"  DEBUG: employee_id={employee_id}, date={date_str}, type={leave_type_key}(原始:{leave_type}), morning={is_morning}, afternoon={is_afternoon}, real_leave={is_real_leave}")
+                        logger.info(f"  DEBUG: employee_id={employee_id}, date={date_str}, type={leave_type_key}, is_leave={leave_type_info.get('is_leave')}, is_paid={leave_type_info.get('is_paid')}")
 
                         current = date.fromordinal(current.toordinal() + 1)
 
