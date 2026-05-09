@@ -672,8 +672,9 @@ class AttendanceService:
                         summaries[uid]["absent_days"] += 0.5
                 elif morning_status == "leave":
                     summaries[uid]["has_leave"] = True
-                    if r.is_morning_leave and r.leave_type and not self.LEAVE_TYPES.get(r.leave_type, True):
-                        # 外勤/外出/出差算正常出勤
+                    leave_info = self.LEAVE_TYPES.get(r.leave_type or "请假", {"is_leave": True, "is_paid": False})
+                    if r.is_morning_leave and not leave_info.get("is_leave", True):
+                        # 外勤/外出/出差不算请假，算正常出勤
                         if is_workday:
                             summaries[uid]["normal_days"] += 0.5
                     else:
@@ -703,8 +704,9 @@ class AttendanceService:
                         summaries[uid]["absent_days"] += 0.5
                 elif afternoon_status == "leave":
                     summaries[uid]["has_leave"] = True
-                    if r.is_afternoon_leave and r.leave_type and not self.LEAVE_TYPES.get(r.leave_type, True):
-                        # 外勤/外出/出差算正常出勤
+                    leave_info = self.LEAVE_TYPES.get(r.leave_type or "请假", {"is_leave": True, "is_paid": False})
+                    if r.is_afternoon_leave and not leave_info.get("is_leave", True):
+                        # 外勤/外出/出差不算请假，算正常出勤
                         if is_workday:
                             summaries[uid]["normal_days"] += 0.5
                     else:
@@ -723,22 +725,16 @@ class AttendanceService:
                 leave_types_str = ",".join([f"{k}:{v}天" for k, v in stats["leave_types_summary"].items()])
 
                 # 计算考勤工资（全勤奖200元）
-                # 全勤奖考核标准：全月无请假（病假、丧假除外）且无迟到、旷工
-                EXEMPT_LEAVE_TYPES = {"病假", "丧假"}  # 这两类请假不扣全勤奖
-                has_other_leave = any(leave_type not in EXEMPT_LEAVE_TYPES for leave_type in stats["leave_types_summary"].keys())
-                has_deduction = stats["has_late"]  # 有迟到
+                # 全勤奖条件：全月无请假（任何类型）、无迟到、无缺卡
+                has_any_leave = len(stats["leave_types_summary"]) > 0
+                has_late = stats["has_late"]
+                has_absent = stats["absent_days"] > 0
 
-                if has_other_leave and not has_deduction:
-                    # 有其他请假（年假、调休、产假等）但无迟到：无全勤奖
-                    attendance_wage = 0.0
-                elif has_other_leave and has_deduction:
-                    # 有其他请假又有迟到：扣款（请假已无全勤奖，但迟到仍需扣款）
-                    attendance_wage = -stats["late_deduction_total"]
-                elif has_deduction and not has_other_leave:
-                    # 无请假但有迟到：扣款（全勤奖被扣除）
+                if has_any_leave or has_late or has_absent:
+                    # 有请假、迟到或缺卡：失去全勤奖，只扣迟到款
                     attendance_wage = -stats["late_deduction_total"]
                 else:
-                    # 无请假无迟到：+200元全勤奖
+                    # 满足全勤条件：+200元
                     attendance_wage = 200.0
 
                 existing = db.query(AttendanceSummary).filter(
