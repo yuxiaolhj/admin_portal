@@ -191,6 +191,44 @@ class FeishuClient:
         """获取审批实例详情"""
         return self._request("GET", f"/approval/v4/instances/{instance_id}")
 
+    def get_general_leave_approvals(
+        self,
+        start_date: str,
+        end_date: str,
+        user_ids: List[str] = None
+    ) -> List[Dict[str, Any]]:
+        """
+        使用通用审批API获取请假审批记录
+        能返回更准确的请假类型名称（年假/病假/外出/出差等）
+
+        POST /approval/v4/instances/query
+        """
+        start_dt = datetime.strptime(start_date, '%Y-%m-%d')
+        end_dt = datetime.strptime(end_date, '%Y-%m-%d')
+        start_ts = int(start_dt.timestamp() * 1000)  # 毫秒
+        end_ts = int(end_dt.timestamp() * 1000)
+
+        body = {
+            "start_time": start_ts,
+            "end_time": end_ts,
+            "instance_status": "2",  # 已通过
+            "page_size": 100
+        }
+        if user_ids:
+            body["user_ids"] = user_ids
+
+        result = self._request(
+            'POST',
+            '/approval/v4/instances/query',
+            json=body
+        )
+        if result and result.get('code') == 0:
+            instances = result.get('data', {}).get('instances', [])
+            logger.info(f"通用审批API获取审批记录: {len(instances)} 条")
+            return instances
+        logger.warning("获取通用审批记录失败")
+        return []
+
     def send_message(self, receive_id: str, msg_type: str, content: Dict) -> Dict[str, Any]:
         """发送消息给用户"""
         token = self.get_tenant_access_token()

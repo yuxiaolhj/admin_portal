@@ -112,31 +112,73 @@ class AttendanceService:
             # 第二次：mid_date+1 到 end_date
             approvals_part2 = self.feishu.get_leave_approvals(next_day, end_date, user_ids)
 
-            approvals = approvals_part1 + approvals_part2
-            logger.info(f"请假审批记录（分两次查询）: {len(approvals_part1)} + {len(approvals_part2)} = {len(approvals)} 条")
+        if general_approvals:
+            logger.info(f"通用审批API返回: {len(general_approvals)} 条")
+            for instance in general_approvals:
+                task_list = instance.get("task_list", []) or []
+                for task in task_list:
+                    approval_name = instance.get("approval_name", "")
+                    user_id = task.get("user_id")
+                    if not user_id:
+                        continue
+
+                    start_time_str = task.get("start_time", "")
+                    end_time_str = task.get("end_time", "")
+
+                    # 根据approval_name判断类型
+                    if any(kw in approval_name for kw in OUTING_KEYWORDS):
+                        leave_type = "外出"
+                    else:
+                        leave_type = approval_name or "请假"
+
+                    if not start_time_str or not end_time_str:
+                        continue
+
+                    try:
+                        start_dt = datetime.strptime(start_time_str, "%Y-%m-%d %H:%M:%S")
+                        end_dt = datetime.strptime(end_time_str, "%Y-%m-%d %H:%M:%S")
+
+                        current = start_dt.date()
+                        end = end_dt.date()
+                        while current <= end:
+                            date_str = current.strftime("%Y%m%d")
+                            is_morning = start_dt.hour <= 12 if current == start_dt.date() else True
+                            is_afternoon = end_dt.hour >= 13 or (end_dt.hour == 12 and end_dt.minute > 0) if current == end_dt.date() else True
+
+                            leave_info = self.LEAVE_TYPES.get(leave_type, {"is_leave": True, "is_paid": False})
+
+                            if user_id not in leave_map:
+                                leave_map[user_id] = {}
+                            leave_map[user_id][date_str] = {
+                                'type': leave_type,
+                                'is_leave': leave_info.get("is_leave", True),
+                                'is_paid': leave_info.get("is_paid", False),
+                                'is_morning_leave': is_morning,
+                                'is_afternoon_leave': is_afternoon
+                            }
+                            current = date.fromordinal(current.toordinal() + 1)
+                    except Exception as e:
+                        logger.warning(f"解析通用审批时间失败: {start_time_str}-{end_time_str}, {e}")
+                        continue
         else:
+            # 回退到旧API
             approvals = self.feishu.get_leave_approvals(start_date, end_date, user_ids)
             logger.info(f"请假审批记录: {len(approvals)} 条")
 
-        for approval in approvals:
-            employee_id = approval.get("user_id")
-            if not employee_id:
-                continue
+            for approval in approvals:
+                employee_id = approval.get("user_id")
+                if not employee_id:
+                    continue
 
-            # 飞书返回的user_id就是我们的employee_id，直接使用
+                leaves = approval.get("outs", []) or approval.get("leaves", []) or []
+                if not leaves:
+                    continue
 
-            # 飞书请假API返回的数据可能在"outs"或"leaves"字段中
-            # "outs"通常是外出/外勤类，"leaves"是一般请假
-            leaves = approval.get("outs", []) or approval.get("leaves", []) or []
-            if not leaves:
-                continue
-
-            # 解析请假信息
-            for leave in leaves:
-                start_time_str = leave.get("start_time", "")
-                end_time_str = leave.get("end_time", "")
-                leave_type = leave.get("i18n_names", {}).get("ch", "未知")
-                reason = leave.get("reason", "")  # 用于推断"default"类型
+                for leave in leaves:
+                    start_time_str = leave.get("start_time", "")
+                    end_time_str = leave.get("end_time", "")
+                    leave_type = leave.get("i18n_names", {}).get("ch", "未知")
+                    reason = leave.get("reason", "")
 
                 if not start_time_str or not end_time_str:
                     continue
