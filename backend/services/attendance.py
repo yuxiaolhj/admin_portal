@@ -71,7 +71,7 @@ class AttendanceService:
             employee_id: {
                 date_str: {
                     'type': '年假',           # 请假类型
-                    'is_real_leave': True,    # True=算请假，False=算正常出勤
+                    'is_leave': True,    # True=算请假，False=算正常出勤
                     'is_morning_leave': True, # 上午请假
                     'is_afternoon_leave': False # 下午请假
                 }
@@ -202,7 +202,7 @@ class AttendanceService:
         real_leave_days = sum(
             0.5 for emp_data in leave_map.values()
             for day_data in emp_data.values()
-            if day_data['is_real_leave']
+            if day_data['is_leave']
             for half in (['morning'] if day_data['is_morning_leave'] else []) + (['afternoon'] if day_data['is_afternoon_leave'] else [])
         )
         logger.info(f"请假记录映射: {len(leave_map)} 人，共 {total_days} 人天次，其中算请假 {real_leave_days} 天")
@@ -483,7 +483,7 @@ class AttendanceService:
                 is_morning_leave = leave_info.get('is_morning_leave', False)
                 is_afternoon_leave = leave_info.get('is_afternoon_leave', False)
                 leave_type = leave_info.get('type', None)
-                is_real_leave = leave_info.get('is_real_leave', True)  # 是否算请假
+                is_leave = leave_info.get('is_leave', True)  # 是否算请假
 
                 is_morning_remedied = remedy_info.get('is_morning_remedied', False)
                 is_afternoon_remedied = remedy_info.get('is_afternoon_remedied', False)
@@ -491,7 +491,7 @@ class AttendanceService:
                 # 判断上午状态
                 morning_status = "normal"
                 if is_morning_leave:
-                    if is_real_leave:
+                    if is_leave:
                         morning_status = "leave"
                     else:
                         # 外勤/外出/出差不算请假，算正常出勤
@@ -518,7 +518,7 @@ class AttendanceService:
                 # 判断下午状态
                 afternoon_status = "normal"
                 if is_afternoon_leave:
-                    if is_real_leave:
+                    if is_leave:
                         afternoon_status = "leave"
                     else:
                         # 外勤/外出/出差不算请假，算正常出勤
