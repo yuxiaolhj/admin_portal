@@ -636,9 +636,15 @@ class AttendanceService:
 
             # 第二阶段：对每一个有请假/外出的员工，检查是否所有请假日都已写入记录
             # 如果某天只有请假/外出记录（没有打卡数据），需要补充写入数据库
+            logger.info(f"第二阶段：处理 {len(leave_map)} 个员工的请假/外出记录")
             for emp_id, emp_leave_map in leave_map.items():
                 for date_str, leave_info in emp_leave_map.items():
                     work_date = datetime.strptime(date_str, '%Y%m%d').date()
+                    is_leave = leave_info.get('is_leave', True)
+                    is_morning_leave = leave_info.get('is_morning_leave', False)
+                    is_afternoon_leave = leave_info.get('is_afternoon_leave', False)
+                    leave_type = leave_info.get('type', None)
+                    logger.info(f"  处理请假记录: emp_id={emp_id}, date={date_str}, type={leave_type}, is_leave={is_leave}, morning={is_morning_leave}, afternoon={is_afternoon_leave}")
 
                     # 检查这一天是否已经有记录
                     existing = db.query(AttendanceRecord).filter(
@@ -656,10 +662,18 @@ class AttendanceService:
                         existing.leave_type = leave_type
                         existing.is_morning_leave = is_morning_leave
                         existing.is_afternoon_leave = is_afternoon_leave
-                        if is_morning_leave:
-                            existing.morning_status = "leave"
-                        if is_afternoon_leave:
-                            existing.afternoon_status = "leave"
+                        # 只有算请假的才设置状态为leave，外出/出差/外勤算正常出勤
+                        if is_leave:
+                            if is_morning_leave:
+                                existing.morning_status = "leave"
+                            if is_afternoon_leave:
+                                existing.afternoon_status = "leave"
+                        else:
+                            # 外出/出差/外勤：算正常出勤
+                            if is_morning_leave:
+                                existing.morning_status = "normal"
+                            if is_afternoon_leave:
+                                existing.afternoon_status = "normal"
                         saved += 1
                     else:
                         # 只有请假/外出，没有打卡记录的日子
