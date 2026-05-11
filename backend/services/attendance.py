@@ -33,14 +33,14 @@ class AttendanceService:
     LEAVE_TYPES = {
         # 带薪假（不扣工资，算请假记录）
         "年假": {"is_leave": True, "is_paid": True},
-        "调休假": {"is_leave": True, "is_paid": True},
         "产假": {"is_leave": True, "is_paid": True},
         "婚假": {"is_leave": True, "is_paid": True},
         "丧假": {"is_leave": True, "is_paid": True},
         # 扣薪假（扣工资）
         "病假": {"is_leave": True, "is_paid": False},   # 按当地最低工资80%发放
         "事假": {"is_leave": True, "is_paid": False},    # 扣当日全额薪资
-        # 外出/外勤/出差（不算请假，算正常出勤，优先级最高）
+        "调休": {"is_leave": False, "is_paid": True},  # 调休算实际出勤（用加班时间抵）
+        # 外出/外勤/出差（不算请假，算正常出勤）
         "外勤": {"is_leave": False, "is_paid": True},
         "外出": {"is_leave": False, "is_paid": True},
         "出差": {"is_leave": False, "is_paid": True},
@@ -65,52 +65,28 @@ class AttendanceService:
     def _build_leave_map(self, start_date: str, end_date: str, user_ids: List[str] = None) -> Dict[str, Dict[str, Dict]]:
         """
         从飞书拉取请假审批记录，构建详细映射
+        优先使用通用审批API（返回更准确的类型名称）
 
         返回结构：
         {
             employee_id: {
                 date_str: {
                     'type': '年假',           # 请假类型
-                    'is_leave': True,    # True=算请假，False=算正常出勤
+                    'is_leave': True,         # True=算请假，False=算正常出勤（外出/外勤/出差）
+                    'is_paid': True,          # 是否带薪
                     'is_morning_leave': True, # 上午请假
                     'is_afternoon_leave': False # 下午请假
                 }
             }
         }
-
-        飞书请假API返回结构：
-        {
-          'date': '20260301',  # 这是同步月份的第一天（可能是请假期间的某一天）
-          'leaves': [{
-            'start_time': '2026-03-01 09:00:00',
-            'end_time': '2026-03-01 12:00:00',  # 如果是整天，end_time是18:00:00
-            'i18n_names': {'ch': '年假'}
-          }],
-          'user_id': 'd8cd6b18'
-        }
         """
         leave_map: Dict[str, Dict[str, Dict]] = {}  # {employee_id: {date_str: {...}}}
 
-        # 注意：飞书请假API返回的user_id就是我们的employee_id，不需要转换
-        # 直接使用user_ids参数进行查询即可
+        # 外出/外勤/出差关键字
+        OUTING_KEYWORDS = ["外出", "外勤", "出差", "出差申请", "外出申请"]
 
-        # 飞书API限制日期范围最多30天，超过则分两次查询
-        start_dt = datetime.strptime(start_date, '%Y-%m-%d')
-        end_dt = datetime.strptime(end_date, '%Y-%m-%d')
-        days_diff = (end_dt - start_dt).days
-
-        if days_diff > 30:
-            # 分两次查询，每段不超过30天
-            # 计算中间分割点：确保两个区间都 <= 30天
-            # 从start_dt起算30天到达mid_date，下一天开始第二个区间
-            mid_date = start_dt + timedelta(days=30)
-            mid_date_str = mid_date.strftime('%Y-%m-%d')
-            next_day = (mid_date + timedelta(days=1)).strftime('%Y-%m-%d')
-
-            # 第一次：start_date 到 mid_date
-            approvals_part1 = self.feishu.get_leave_approvals(start_date, mid_date_str, user_ids)
-            # 第二次：mid_date+1 到 end_date
-            approvals_part2 = self.feishu.get_leave_approvals(next_day, end_date, user_ids)
+        # 优先尝试通用审批API（返回更准确的类型名称）
+        general_approvals = self.feishu.get_general_leave_approvals(start_date, end_date, user_ids)
 
         if general_approvals:
             logger.info(f"通用审批API返回: {len(general_approvals)} 条")
@@ -162,83 +138,110 @@ class AttendanceService:
                         continue
         else:
             # 回退到旧API
-            approvals = self.feishu.get_leave_approvals(start_date, end_date, user_ids)
-            logger.info(f"请假审批记录: {len(approvals)} 条")
+            logger.info("通用审批API无数据，回退到旧API")
 
-            for approval in approvals:
+            # 飞书API日期范围限制30天，需要分段查询
+            start_dt = datetime.strptime(start_date, '%Y-%m-%d')
+            end_dt = datetime.strptime(end_date, '%Y-%m-%d')
+
+            # 分段查询：每段不超过30天
+            current_start = start_dt
+            all_approvals = []
+            while current_start <= end_dt:
+                # 计算本段结束日期（最多30天）
+                current_end = current_start + timedelta(days=29)
+                if current_end > end_dt:
+                    current_end = end_dt
+
+                segment_start_str = current_start.strftime('%Y-%m-%d')
+                segment_end_str = current_end.strftime('%Y-%m-%d')
+
+                approvals = self.feishu.get_leave_approvals(segment_start_str, segment_end_str, user_ids)
+                all_approvals.extend(approvals)
+
+                # 移动到下一天开始
+                current_start = current_end + timedelta(days=1)
+
+            logger.info(f"请假审批记录: {len(all_approvals)} 条")
+
+            for approval in all_approvals:
                 employee_id = approval.get("user_id")
                 if not employee_id:
                     continue
 
-                leaves = approval.get("outs", []) or approval.get("leaves", []) or []
-                if not leaves:
+                # 区分outs和leaves：outs是外出，leaves是请假
+                outs_list = approval.get("outs") or []
+                leaves_list = approval.get("leaves") or []
+                has_outs = bool(outs_list)
+
+                # 优先处理outs（外出），其次处理leaves（请假）
+                combined_leaves = outs_list + leaves_list
+                if not combined_leaves:
                     continue
 
-                for leave in leaves:
+                logger.info(f"  审批记录: employee_id={employee_id}, has_outs={has_outs}, outs_count={len(outs_list)}, leaves_count={len(leaves_list)}")
+
+                for leave in combined_leaves:
                     start_time_str = leave.get("start_time", "")
                     end_time_str = leave.get("end_time", "")
                     leave_type = leave.get("i18n_names", {}).get("ch", "未知")
                     reason = leave.get("reason", "")
 
-                if not start_time_str or not end_time_str:
-                    continue
+                    # 如果来自outs字段，直接设为外出类型
+                    if leave in outs_list:
+                        leave_type = "外出"
 
-                try:
-                    start_dt = datetime.strptime(start_time_str, "%Y-%m-%d %H:%M:%S")
-                    end_dt = datetime.strptime(end_time_str, "%Y-%m-%d %H:%M:%S")
+                    if not start_time_str or not end_time_str:
+                        continue
 
-                    # 对于请假期间的每一天，标记上午/下午是否请假
-                    # 如果开始时间 ≤ 12:00，当天上午请假
-                    # 如果结束时间 ≥ 13:30，当天下午请假
-                    # 如果请假跨多天，每天都是全天请假（上午+下午）
+                    try:
+                        leave_start_dt = datetime.strptime(start_time_str, "%Y-%m-%d %H:%M:%S")
+                        leave_end_dt = datetime.strptime(end_time_str, "%Y-%m-%d %H:%M:%S")
 
-                    current = start_dt.date()
-                    end = end_dt.date()
-                    while current <= end:
-                        date_str = current.strftime("%Y%m%d")
+                        current = leave_start_dt.date()
+                        end = leave_end_dt.date()
+                        while current <= end:
+                            date_str = current.strftime("%Y%m%d")
 
-                        # 判断当天上午是否请假
-                        if current == start_dt.date():
-                            is_morning = start_dt.hour <= 12
-                        else:
-                            is_morning = True  # 跨天的后续天全天请假
-
-                        # 判断当天下午是否请假
-                        if current == end_dt.date():
-                            is_afternoon = end_dt.hour >= 13 or (end_dt.hour == 12 and end_dt.minute > 0)
-                        else:
-                            is_afternoon = True  # 跨天的后续天全天请假
-
-                        # 判断是否算请假（还是算正常出勤）
-                        # "default"类型需要根据reason推断
-                        leave_type_key = leave_type
-                        if leave_type == "default":
-                            # 根据reason关键字推断类型
-                            reason_lower = reason.lower()
-                            if any(kw in reason_lower for kw in self.OUTING_KEYWORDS):
-                                leave_type_key = "外出"  # 算正常出勤
+                            # 判断当天上午是否请假
+                            if current == leave_start_dt.date():
+                                is_morning = leave_start_dt.hour <= 12
                             else:
-                                leave_type_key = "请假"  # 其他默认算请假
+                                is_morning = True
 
-                        leave_type_info = self.LEAVE_TYPES.get(leave_type_key, {"is_leave": True, "is_paid": False})
+                            # 判断当天下午是否请假
+                            if current == leave_end_dt.date():
+                                is_afternoon = leave_end_dt.hour >= 13 or (leave_end_dt.hour == 12 and leave_end_dt.minute > 0)
+                            else:
+                                is_afternoon = True
 
-                        # 存入map
-                        if employee_id not in leave_map:
-                            leave_map[employee_id] = {}
-                        leave_map[employee_id][date_str] = {
-                            'type': leave_type_key,
-                            'is_leave': leave_type_info.get("is_leave", True),
-                            'is_paid': leave_type_info.get("is_paid", False),
-                            'is_morning_leave': is_morning,
-                            'is_afternoon_leave': is_afternoon
-                        }
-                        logger.info(f"  DEBUG: employee_id={employee_id}, date={date_str}, type={leave_type_key}, is_leave={leave_type_info.get('is_leave')}, is_paid={leave_type_info.get('is_paid')}")
+                            # 判断是否算请假（还是算正常出勤）
+                            leave_type_key = leave_type
+                            if leave_type == "default":
+                                reason_lower = reason.lower()
+                                if any(kw in reason_lower for kw in OUTING_KEYWORDS):
+                                    leave_type_key = "外出"
+                                else:
+                                    leave_type_key = "请假"
 
-                        current = date.fromordinal(current.toordinal() + 1)
+                            leave_type_info = self.LEAVE_TYPES.get(leave_type_key, {"is_leave": True, "is_paid": False})
 
-                except Exception as e:
-                    logger.warning(f"解析请假时间失败: {start_time_str} - {end_time_str}, error: {e}")
-                    continue
+                            if employee_id not in leave_map:
+                                leave_map[employee_id] = {}
+                            leave_map[employee_id][date_str] = {
+                                'type': leave_type_key,
+                                'is_leave': leave_type_info.get("is_leave", True),
+                                'is_paid': leave_type_info.get("is_paid", False),
+                                'is_morning_leave': is_morning,
+                                'is_afternoon_leave': is_afternoon
+                            }
+                            logger.info(f"  DEBUG: employee_id={employee_id}, date={date_str}, type={leave_type_key}, is_leave={leave_type_info.get('is_leave')}, is_paid={leave_type_info.get('is_paid')}")
+
+                            current = date.fromordinal(current.toordinal() + 1)
+
+                    except Exception as e:
+                        logger.warning(f"解析请假时间失败: {start_time_str} - {end_time_str}, error: {e}")
+                        continue
 
         total_days = sum(len(v) for v in leave_map.values())
         real_leave_days = sum(
@@ -629,6 +632,56 @@ class AttendanceService:
                     saved += 1
 
             db.commit()
+            logger.info(f"考勤同步完成(第一阶段): 保存 {saved} 条记录")
+
+            # 第二阶段：对每一个有请假/外出的员工，检查是否所有请假日都已写入记录
+            # 如果某天只有请假/外出记录（没有打卡数据），需要补充写入数据库
+            for emp_id, emp_leave_map in leave_map.items():
+                for date_str, leave_info in emp_leave_map.items():
+                    work_date = datetime.strptime(date_str, '%Y%m%d').date()
+
+                    # 检查这一天是否已经有记录
+                    existing = db.query(AttendanceRecord).filter(
+                        AttendanceRecord.user_id == emp_id,
+                        AttendanceRecord.work_date == work_date
+                    ).first()
+
+                    is_leave = leave_info.get('is_leave', True)
+                    is_morning_leave = leave_info.get('is_morning_leave', False)
+                    is_afternoon_leave = leave_info.get('is_afternoon_leave', False)
+                    leave_type = leave_info.get('type', None)
+
+                    if existing:
+                        # 更新请假状态
+                        existing.leave_type = leave_type
+                        existing.is_morning_leave = is_morning_leave
+                        existing.is_afternoon_leave = is_afternoon_leave
+                        if is_morning_leave:
+                            existing.morning_status = "leave"
+                        if is_afternoon_leave:
+                            existing.afternoon_status = "leave"
+                        saved += 1
+                    else:
+                        # 只有请假/外出，没有打卡记录的日子
+                        # 创建新记录，状态根据是否算请假决定
+                        new_record = AttendanceRecord(
+                            user_id=emp_id,
+                            work_date=work_date,
+                            checkin_time=None,
+                            checkout_time=None,
+                            status="",
+                            late_minutes=0,
+                            leave_type=leave_type,
+                            is_morning_leave=is_morning_leave,
+                            is_afternoon_leave=is_afternoon_leave,
+                            morning_status="leave" if (is_morning_leave and is_leave) else "normal",
+                            afternoon_status="leave" if (is_afternoon_leave and is_leave) else "normal",
+                            work_month=work_month
+                        )
+                        db.add(new_record)
+                        saved += 1
+
+            db.commit()
             logger.info(f"考勤同步完成: 保存 {saved} 条记录")
             return {"status": "success", "saved": saved, "total": len(records)}
         except Exception as e:
@@ -714,17 +767,24 @@ class AttendanceService:
                         summaries[uid]["absent_days"] += 0.5
                 elif morning_status == "leave":
                     summaries[uid]["has_leave"] = True
-                    leave_info = self.LEAVE_TYPES.get(r.leave_type or "请假", {"is_leave": True, "is_paid": False})
-                    if r.is_morning_leave and not leave_info.get("is_leave", True):
-                        # 外勤/外出/出差不算请假，算正常出勤
+                    leave_type_key = r.leave_type or "请假"
+                    leave_info = self.LEAVE_TYPES.get(leave_type_key, {"is_leave": True, "is_paid": False})
+
+                    if leave_type_key == "调休":
+                        # 调休：算出勤（正常工资），但算请假（影响全勤奖）
+                        if is_workday:
+                            summaries[uid]["normal_days"] += 0.5
+                        summaries[uid]["leave_days"] += 0.5
+                        summaries[uid]["leave_types_summary"]["调休"] = summaries[uid]["leave_types_summary"].get("调休", 0.0) + 0.5
+                    elif r.is_morning_leave and not leave_info.get("is_leave", True):
+                        # 外出/出差/外勤：算出勤，不算请假（不影响全勤奖）
                         if is_workday:
                             summaries[uid]["normal_days"] += 0.5
                     else:
+                        # 其他请假（年假/病假/事假等）：不算出勤，算请假（影响全勤奖）
                         if is_workday:
                             summaries[uid]["leave_days"] += 0.5
-                        # 记录请假类型
-                        if r.leave_type:
-                            leave_type_key = r.leave_type
+                        if leave_type_key:
                             if leave_type_key not in summaries[uid]["leave_types_summary"]:
                                 summaries[uid]["leave_types_summary"][leave_type_key] = 0.0
                             if is_workday:
@@ -746,16 +806,24 @@ class AttendanceService:
                         summaries[uid]["absent_days"] += 0.5
                 elif afternoon_status == "leave":
                     summaries[uid]["has_leave"] = True
-                    leave_info = self.LEAVE_TYPES.get(r.leave_type or "请假", {"is_leave": True, "is_paid": False})
-                    if r.is_afternoon_leave and not leave_info.get("is_leave", True):
-                        # 外勤/外出/出差不算请假，算正常出勤
+                    leave_type_key = r.leave_type or "请假"
+                    leave_info = self.LEAVE_TYPES.get(leave_type_key, {"is_leave": True, "is_paid": False})
+
+                    if leave_type_key == "调休":
+                        # 调休：算出勤（正常工资），但算请假（影响全勤奖）
+                        if is_workday:
+                            summaries[uid]["normal_days"] += 0.5
+                        summaries[uid]["leave_days"] += 0.5
+                        summaries[uid]["leave_types_summary"]["调休"] = summaries[uid]["leave_types_summary"].get("调休", 0.0) + 0.5
+                    elif r.is_afternoon_leave and not leave_info.get("is_leave", True):
+                        # 外出/出差/外勤：算出勤，不算请假（不影响全勤奖）
                         if is_workday:
                             summaries[uid]["normal_days"] += 0.5
                     else:
+                        # 其他请假（年假/病假/事假等）：不算出勤，算请假（影响全勤奖）
                         if is_workday:
                             summaries[uid]["leave_days"] += 0.5
-                        if r.leave_type:
-                            leave_type_key = r.leave_type
+                        if leave_type_key:
                             if leave_type_key not in summaries[uid]["leave_types_summary"]:
                                 summaries[uid]["leave_types_summary"][leave_type_key] = 0.0
                             if is_workday:
@@ -768,6 +836,7 @@ class AttendanceService:
 
                 # 计算考勤工资（全勤奖200元）
                 # 全勤奖条件：全月无请假（任何类型）、无迟到、无缺卡
+                # 注意：调休虽然算出勤（全勤奖时算请假）、外出/出差不算请假
                 has_any_leave = len(stats["leave_types_summary"]) > 0
                 has_late = stats["has_late"]
                 has_absent = stats["absent_days"] > 0
